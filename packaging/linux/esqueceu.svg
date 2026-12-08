@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Esqueceu mo fi foi?">
+  <rect width="128" height="128" rx="26" fill="#1B5E20"/>
+  <path d="M34 44h60a6 6 0 0 1 6 6.5l-4.2 48A6 6 0 0 1 89.8 104H38.2a6 6 0 0 1-6-5.5L30 50.5A6 6 0 0 1 34 44z" fill="#43A047"/>
+  <path d="M48 46V37a16 16 0 0 1 32 0v9" fill="none" stroke="#A5D6A7" stroke-width="7" stroke-linecap="round"/>
+  <path d="M45 74l13 13 25-27" fill="none" stroke="#FFD54F" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

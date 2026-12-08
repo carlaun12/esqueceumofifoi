@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Esqueceu mo fi foi?
+Comment=Organize suas compras
+Exec=EsqueceuMoFiFoi
+Icon=esqueceu
+Terminal=false
+Categories=Utility;
+StartupWMClass=EsqueceuMoFiFoi

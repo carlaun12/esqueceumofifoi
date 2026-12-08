@@ -1,0 +1,11 @@
+#!/bin/sh
+# AppRun: inicia o Esqueceu mo fi foi? dentro do AppImage.
+# Não depende de java global nem de JAVA_HOME: o runtime vem embutido em usr/.
+set -eu
+
+# APPDIR é definido pelo AppImage. Sem ele, usa a pasta que contém este script.
+if [ -z "${APPDIR:-}" ]; then
+    APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+fi
+
+exec "$APPDIR/usr/bin/EsqueceuMoFiFoi" "$@"
