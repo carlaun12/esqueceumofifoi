@@ -24,11 +24,11 @@ class ShoppingUiTest {
     )
 
     @Test
-    fun adicionarItemSalvaEExibeNaLista() {
+    fun adicionarItemSalvaEExibeNaListaNoTemaEscuro() {
         var lastSaved: ShoppingData? = null
 
         compose.setContent {
-            EsqueceuTheme {
+            EsqueceuTheme(darkTheme = true) {
                 ShoppingApp(
                     initial = initial(),
                     persist = {

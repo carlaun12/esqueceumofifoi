@@ -1,0 +1,16 @@
+<resources>
+    <style name="Theme.Esqueceu" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#141A17</item>
+        <item name="android:navigationBarColor">#141A17</item>
+        <item name="android:windowBackground">#141A17</item>
+        <item name="android:colorBackground">#141A17</item>
+        <item name="android:colorForeground">#E7EDE6</item>
+        <item name="android:colorAccent">#8CCFAE</item>
+        <item name="android:textColorPrimary">#E7EDE6</item>
+        <item name="android:textColorSecondary">#A9B6AC</item>
+        <item name="android:textColorHint">#A9B6AC</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

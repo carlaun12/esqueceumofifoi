@@ -3,6 +3,7 @@
 package com.esqueceu.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -39,27 +40,80 @@ import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.util.UUID
 
-private val Paper = Color(0xFFF8F7F2)
-private val Ink = Color(0xFF232C27)
-private val Green = Color(0xFF245B49)
-private val Muted = Color(0xFF69736A)
-private val Line = Color(0xFFE4E6DD)
-private val Yellow = Color(0xFFF2D66D)
-private val SoftGreen = Color(0xFFEAF0E7)
 private val CardShape = RoundedCornerShape(22.dp)
 
 @Composable
-fun EsqueceuTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = lightColorScheme(
-        primary = Green, onPrimary = Color.White, background = Paper, onBackground = Ink,
-        surface = Paper, onSurface = Ink, surfaceVariant = SoftGreen, onSurfaceVariant = Muted,
-        outline = Line, secondary = Green,
-    ), content = content)
+fun EsqueceuTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val colors = if (darkTheme) darkEsqueceuColors() else lightEsqueceuColors()
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+private fun lightEsqueceuColors(): ColorScheme {
+    val paper = Color(0xFFF8F7F2)
+    val ink = Color(0xFF232C27)
+    val green = Color(0xFF245B49)
+    val muted = Color(0xFF69736A)
+    val line = Color(0xFFE4E6DD)
+    val yellow = Color(0xFFF2D66D)
+    val softGreen = Color(0xFFEAF0E7)
+    return lightColorScheme(
+        primary = green, onPrimary = Color.White,
+        primaryContainer = softGreen, onPrimaryContainer = green,
+        secondary = green, onSecondary = Color.White,
+        secondaryContainer = softGreen, onSecondaryContainer = green,
+        tertiary = yellow, onTertiary = ink,
+        background = paper, onBackground = ink,
+        surface = paper, onSurface = ink,
+        surfaceVariant = softGreen, onSurfaceVariant = muted,
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color.White,
+        surfaceContainer = Color.White,
+        surfaceContainerHigh = Color.White,
+        surfaceContainerHighest = Color.White,
+        outline = line, outlineVariant = line,
+    )
+}
+
+private fun darkEsqueceuColors(): ColorScheme {
+    val background = Color(0xFF141A17)
+    val ink = Color(0xFFE7EDE6)
+    val green = Color(0xFF8CCFAE)
+    val muted = Color(0xFFA9B6AC)
+    val line = Color(0xFF3A463F)
+    val yellow = Color(0xFF40391F)
+    val softGreen = Color(0xFF24302A)
+    val card = Color(0xFF1D2621)
+    return darkColorScheme(
+        primary = green, onPrimary = Color(0xFF0E2A21),
+        primaryContainer = softGreen, onPrimaryContainer = green,
+        secondary = green, onSecondary = Color(0xFF0E2A21),
+        secondaryContainer = softGreen, onSecondaryContainer = green,
+        tertiary = yellow, onTertiary = Color(0xFFF0D98A),
+        background = background, onBackground = ink,
+        surface = background, onSurface = ink,
+        surfaceVariant = softGreen, onSurfaceVariant = muted,
+        surfaceContainerLowest = card,
+        surfaceContainerLow = card,
+        surfaceContainer = card,
+        surfaceContainerHigh = Color(0xFF232E28),
+        surfaceContainerHighest = Color(0xFF28342D),
+        outline = line, outlineVariant = line,
+    )
 }
 
 @Composable
 fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
     var data by remember { mutableStateOf(initial) }
+    SyncedShoppingApp(data = data, onChange = { _, next ->
+        val saved = persist(next)
+        if (saved) data = next
+        saved
+    })
+}
+
+@Composable
+fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData) -> Boolean,
+    syncControls: @Composable () -> Unit = {}, themeControls: @Composable () -> Unit = {}) {
     var selectedList by rememberSaveable { mutableStateOf<String?>(null) }
     var purchased by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -69,10 +123,19 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     fun update(next: ShoppingData): Boolean {
-        val saved = persist(next)
-        if (saved) data = next
-        else scope.launch { snackbar.showSnackbar("Não foi possível salvar. Tente novamente.") }
+        val saved = onChange(data, next)
+        if (!saved) scope.launch { snackbar.showSnackbar("Não foi possível salvar. Tente novamente.") }
         return saved
+    }
+    LaunchedEffect(data.lists) {
+        if (selectedList != null && data.lists.none { it.id == selectedList }) selectedList = null
+    }
+    LaunchedEffect(data.items) {
+        val id = editingId
+        if (showEditor && id != null && data.items.none { it.id == id }) {
+            showEditor = false
+            scope.launch { snackbar.showSnackbar("Este item não existe mais.") }
+        }
     }
     val listItems = data.items.filter { selectedList == null || it.listId == selectedList }
     val visible = listItems.filter { it.purchased == purchased &&
@@ -80,16 +143,16 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
     val pending = listItems.filterNot { it.purchased }
 
     Scaffold(
-        containerColor = Paper,
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            Surface(color = Paper, shadowElevation = 4.dp) {
+            Surface(color = MaterialTheme.colorScheme.background, shadowElevation = 4.dp) {
                 Box(Modifier.fillMaxWidth().navigationBarsPadding().imePadding(), contentAlignment = Alignment.Center) {
                     Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Já comprado", fontSize = 12.sp, color = Muted)
+                            Text("Já comprado", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(money(listItems.filter { it.purchased }.sumOf { it.totalCents ?: 0L }),
-                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         }
                         Button(onClick = {
                             editingId = null
@@ -97,7 +160,7 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
                         },
                             shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(horizontal = 20.dp),
                             modifier = Modifier.height(54.dp)) {
-                            Glyph("plus", color = Color.White)
+                            Glyph("plus", color = MaterialTheme.colorScheme.onPrimary)
                             Spacer(Modifier.width(8.dp))
                             Text("Adicionar item", fontWeight = FontWeight.SemiBold)
                         }
@@ -111,69 +174,72 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 18.dp, bottom = 22.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).background(Green, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                            Glyph("bag", color = Color.White, modifier = Modifier.size(24.dp))
+                        Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                            Glyph("bag", color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(24.dp))
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(APP_NAME, fontSize = 20.sp, lineHeight = 24.sp,
                             fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp,
-                            color = Ink, maxLines = 2, modifier = Modifier.weight(1f))
+                            color = MaterialTheme.colorScheme.onSurface, maxLines = 2, modifier = Modifier.weight(1f))
+                        themeControls()
                         IconButton(onClick = { showNewList = true }) {
                             Glyph("lists", modifier = Modifier.semantics { contentDescription = "Criar lista" })
                         }
                     }
                     Column(Modifier.padding(horizontal = 22.dp)) {
+                        syncControls()
                         BudgetCard(pending)
                         Spacer(Modifier.height(20.dp))
                         OutlinedTextField(value = search, onValueChange = { search = it },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             placeholder = { Text("O que você está procurando?", fontSize = 14.sp) },
-                            leadingIcon = { Glyph("search", color = Muted) },
+                            leadingIcon = { Glyph("search", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                             trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) {
                                 Glyph("close", modifier = Modifier.semantics { contentDescription = "Limpar busca" })
                             } }, shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line,
-                                unfocusedContainerColor = Color.White, focusedContainerColor = Color.White))
+                            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest))
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         ListChip("Tudo", selectedList == null) { selectedList = null }
                         data.lists.forEach { list -> ListChip(list.name, selectedList == list.id) { selectedList = list.id } }
-                        Surface(onClick = { showNewList = true }, shape = CircleShape, color = Color.White,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                        Surface(onClick = { showNewList = true }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                             Box(Modifier.size(42.dp).semantics { contentDescription = "Nova lista" }, contentAlignment = Alignment.Center) { Glyph("plus") }
                         }
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (selectedList == null) "Suas compras" else data.lists.first { it.id == selectedList }.name,
-                            fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
-                        Text("${listItems.count { it.purchased }}/${listItems.size} feitos", color = Muted, fontSize = 12.sp)
+                        Text(if (selectedList == null) "Suas compras" else data.lists.firstOrNull { it.id == selectedList }?.name ?: "Suas compras",
+                            fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                        Text("${listItems.count { it.purchased }}/${listItems.size} feitos", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     Row(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 16.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !purchased, onClick = { purchased = false }, label = { Text("A comprar · ${pending.size}") },
-                            shape = RoundedCornerShape(12.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SoftGreen, selectedLabelColor = Green))
+                            shape = RoundedCornerShape(12.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.surfaceVariant, selectedLabelColor = MaterialTheme.colorScheme.primary))
                         FilterChip(selected = purchased, onClick = { purchased = true }, label = { Text("Comprados · ${listItems.count { it.purchased }}") },
-                            shape = RoundedCornerShape(12.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SoftGreen, selectedLabelColor = Green))
+                            shape = RoundedCornerShape(12.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.surfaceVariant, selectedLabelColor = MaterialTheme.colorScheme.primary))
                     }
                 }
                 if (visible.isEmpty()) item {
                     Column(Modifier.fillMaxWidth().padding(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Glyph(if (purchased) "check" else "bag", modifier = Modifier.size(40.dp), color = Green)
+                        Glyph(if (purchased) "check" else "bag", modifier = Modifier.size(40.dp), color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(16.dp))
                         Text(if (search.isNotBlank()) "Nenhum item encontrado" else if (purchased) "As conquistas vêm para cá" else "Espaço para o próximo desejo",
-                            fontWeight = FontWeight.SemiBold, color = Ink)
+                            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(6.dp))
                         Text(if (search.isNotBlank()) "Tente outro nome ou limpe a busca." else if (purchased) "Marque um item quando comprar." else "De uma maçã a um computador. Adicione o primeiro.",
-                            fontSize = 14.sp, color = Muted)
+                            fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 items(visible, key = { it.id }) { item ->
-                    ItemCard(item, data.lists.first { it.id == item.listId }.name,
+                    ItemCard(item, data.lists.firstOrNull { it.id == item.listId }?.name.orEmpty(),
                         onToggle = { update(data.copy(items = data.items.map { if (it.id == item.id) it.copy(purchased = !it.purchased) else it })) },
                         onEdit = { editingId = item.id; showEditor = true })
                 }
                 if (visible.isNotEmpty()) item {
-                    Text("Só o nome já basta. Os detalhes ficam por sua conta.", color = Muted,
+                    Text("Só o nome já basta. Os detalhes ficam por sua conta.", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp, modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp))
                 }
             }
@@ -183,8 +249,15 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
         val editing = data.items.firstOrNull { it.id == editingId }
         ItemEditor(editing, data.lists, selectedList, onDismiss = { showEditor = false },
             onSave = { item ->
-                if (update(data.copy(items = if (editing == null) data.items + item else data.items.map { if (it.id == item.id) item else it }))) {
-                    showEditor = false
+                val editingExisting = editingId != null
+                val stillThere = data.items.any { it.id == item.id }
+                when {
+                    editingExisting && !stillThere -> {
+                        showEditor = false
+                        scope.launch { snackbar.showSnackbar("Este item não existe mais.") }
+                    }
+                    editingExisting -> if (update(data.copy(items = data.items.map { if (it.id == item.id) item else it }))) showEditor = false
+                    else -> if (update(data.copy(items = data.items + item))) showEditor = false
                 }
             }, onDelete = {
                 if (update(data.copy(items = data.items.filterNot { it.id == editingId }))) showEditor = false
@@ -201,59 +274,62 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
 
 @Composable
 private fun BudgetCard(items: List<ShoppingItem>) {
-    Surface(color = Yellow, shape = CardShape, modifier = Modifier.fillMaxWidth()) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(color = scheme.tertiary, contentColor = scheme.onTertiary, shape = CardShape, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Ainda na sua lista", fontSize = 13.sp, color = Ink)
+                Text("Ainda na sua lista", fontSize = 13.sp, color = scheme.onTertiary)
                 Text(money(items.sumOf { it.totalCents ?: 0L }), fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold, letterSpacing = (-1).sp, color = Ink)
+                    fontWeight = FontWeight.Bold, letterSpacing = (-1).sp, color = scheme.onTertiary)
                 Spacer(Modifier.height(7.dp))
                 val unknown = items.count { it.priceCents == null }
                 Text(if (unknown == 0) "${items.size} itens · total estimado" else "${items.size} itens · $unknown sem preço",
-                    fontSize = 12.sp, color = Ink.copy(alpha = 0.75f))
+                    fontSize = 12.sp, color = scheme.onTertiary.copy(alpha = 0.75f))
             }
-            BagIllustration(Modifier.size(84.dp))
+            BagIllustration(Modifier.size(84.dp), body = scheme.primary, accent = scheme.tertiary)
         }
     }
 }
 
 @Composable
 private fun ListChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = if (selected) Ink else Color.White,
-        border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = if (selected) scheme.onSurface else scheme.surfaceContainerLowest,
+        border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outline)) {
         Text(label, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), fontSize = 13.sp,
-            fontWeight = FontWeight.Medium, color = if (selected) Color.White else Muted)
+            fontWeight = FontWeight.Medium, color = if (selected) scheme.background else scheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun ItemCard(item: ShoppingItem, listName: String, onToggle: () -> Unit, onEdit: () -> Unit) {
-    Surface(onClick = onEdit, color = Color.White, shape = RoundedCornerShape(18.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+    val scheme = MaterialTheme.colorScheme
+    Surface(onClick = onEdit, color = scheme.surfaceContainerLowest, shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outline),
         modifier = Modifier.padding(horizontal = 22.dp, vertical = 5.dp).fillMaxWidth()) {
         Row(Modifier.padding(end = 14.dp, top = 12.dp, bottom = 12.dp, start = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = item.purchased, onCheckedChange = { onToggle() },
                 modifier = Modifier.semantics { contentDescription = if (item.purchased) "Desmarcar ${item.name}" else "Marcar ${item.name} como comprado" },
-                colors = CheckboxDefaults.colors(checkedColor = Green, uncheckedColor = Color(0xFFACB5AC)))
+                colors = CheckboxDefaults.colors(checkedColor = scheme.primary, uncheckedColor = scheme.onSurfaceVariant))
             Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                Text(item.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = if (item.purchased) Muted else Ink,
+                Text(item.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = if (item.purchased) scheme.onSurfaceVariant else scheme.onSurface,
                     textDecoration = if (item.purchased) TextDecoration.LineThrough else TextDecoration.None,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(quantityLabel(item), color = Muted, fontSize = 12.sp)
-                    Text("  ·  ", color = Muted, fontSize = 12.sp)
-                    Text(listName, color = Green, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(quantityLabel(item), color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                    Text("  ·  ", color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                    Text(listName, color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
-                if (item.note.isNotBlank()) Text(item.note, color = Muted, fontSize = 11.sp, maxLines = 1,
+                if (item.note.isNotBlank()) Text(item.note, color = scheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
             }
             Spacer(Modifier.width(10.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(item.totalCents?.let(::money) ?: "Sem preço", fontWeight = FontWeight.Medium,
-                    fontSize = if (item.priceCents == null) 12.sp else 14.sp, color = if (item.priceCents == null) Muted else Ink)
+                    fontSize = if (item.priceCents == null) 12.sp else 14.sp, color = if (item.priceCents == null) scheme.onSurfaceVariant else scheme.onSurface)
                 Spacer(Modifier.height(6.dp))
-                Glyph("arrow", color = Muted, modifier = Modifier.size(14.dp))
+                Glyph("arrow", color = scheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
             }
         }
     }
@@ -263,7 +339,7 @@ private fun ItemCard(item: ShoppingItem, listName: String, onToggle: () -> Unit,
 private fun ItemEditor(item: ShoppingItem?, lists: List<ShoppingList>, selected: String?, onDismiss: () -> Unit,
     onSave: (ShoppingItem) -> Unit, onDelete: () -> Unit) {
     var name by rememberSaveable(item?.id) { mutableStateOf(item?.name ?: "") }
-    var listId by rememberSaveable(item?.id) { mutableStateOf(item?.listId ?: selected ?: lists.first().id) }
+    var listId by rememberSaveable(item?.id) { mutableStateOf(item?.listId ?: selected ?: lists.firstOrNull()?.id.orEmpty()) }
     var quantity by rememberSaveable(item?.id) { mutableStateOf(item?.quantity?.toPlainString()?.replace('.', ',') ?: "1") }
     var unit by rememberSaveable(item?.id) { mutableStateOf(item?.unit ?: "un") }
     var price by rememberSaveable(item?.id) { mutableStateOf(item?.priceCents?.let { BigDecimal.valueOf(it, 2).toPlainString().replace('.', ',') } ?: "") }
@@ -276,17 +352,18 @@ private fun ItemEditor(item: ShoppingItem?, lists: List<ShoppingList>, selected:
     val nameError = attempted && name.isBlank()
     val quantityError = attempted && validQuantity == null
     val priceError = attempted && price.isNotBlank() && validPrice == null
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Paper,
+    val scheme = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = scheme.background,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(if (item == null) "O que você quer comprar?" else "Os detalhes fazem diferença.",
-                fontFamily = FontFamily.Serif, fontSize = 27.sp, color = Ink)
-            Text("Só o nome é obrigatório.", color = Muted, fontSize = 13.sp)
+                fontFamily = FontFamily.Serif, fontSize = 27.sp, color = scheme.onSurface)
+            Text("Só o nome é obrigatório.", color = scheme.onSurfaceVariant, fontSize = 13.sp)
             OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, label = { Text("Nome do item") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true, isError = nameError,
                 supportingText = if (nameError) ({ Text("Dê um nome ao item.") }) else null, shape = RoundedCornerShape(14.dp))
-            Text("Em qual lista?", color = Muted, fontSize = 13.sp)
+            Text("Em qual lista?", color = scheme.onSurfaceVariant, fontSize = 13.sp)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 lists.forEach { list -> ListChip(list.name, list.id == listId) { listId = list.id } }
             }
@@ -342,22 +419,24 @@ private fun NewListDialog(lists: List<ShoppingList>, onDismiss: () -> Unit, onSa
 }
 
 @Composable
-private fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color = Ink) {
+private fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    val tint = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color
     Canvas(modifier.size(22.dp)) {
+        val ink = tint
         val scale = size.minDimension / 24f
         withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
             val stroke = Stroke(width = 1.8f, cap = StrokeCap.Round)
-            fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color, Offset(x1, y1), Offset(x2, y2), 1.8f, StrokeCap.Round)
+            fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(ink, Offset(x1, y1), Offset(x2, y2), 1.8f, StrokeCap.Round)
             when (kind) {
                 "plus" -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
                 "close" -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
-                "search" -> { drawCircle(color, 6.5f, Offset(10f, 10f), style = stroke); line(15f, 15f, 21f, 21f) }
+                "search" -> { drawCircle(ink, 6.5f, Offset(10f, 10f), style = stroke); line(15f, 15f, 21f, 21f) }
                 "check" -> { line(5f, 12f, 10f, 17f); line(10f, 17f, 20f, 6f) }
                 "arrow" -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
-                "lists" -> { drawRoundRect(color, Offset(4f, 3f), Size(16f, 18f), CornerRadius(3f), style = stroke); line(8f, 8f, 16f, 8f); line(8f, 12f, 16f, 12f); line(8f, 16f, 13f, 16f) }
+                "lists" -> { drawRoundRect(ink, Offset(4f, 3f), Size(16f, 18f), CornerRadius(3f), style = stroke); line(8f, 8f, 16f, 8f); line(8f, 12f, 16f, 12f); line(8f, 16f, 13f, 16f) }
                 "bag" -> {
-                    drawRoundRect(color, Offset(4f, 7f), Size(16f, 14f), CornerRadius(2f), style = stroke)
-                    drawPath(Path().apply { moveTo(8f, 9f); lineTo(8f, 6f); cubicTo(8f, 0f, 16f, 0f, 16f, 6f); lineTo(16f, 9f) }, color, style = stroke)
+                    drawRoundRect(ink, Offset(4f, 7f), Size(16f, 14f), CornerRadius(2f), style = stroke)
+                    drawPath(Path().apply { moveTo(8f, 9f); lineTo(8f, 6f); cubicTo(8f, 0f, 16f, 0f, 16f, 6f); lineTo(16f, 9f) }, ink, style = stroke)
                 }
             }
         }
@@ -365,14 +444,15 @@ private fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color = In
 }
 
 @Composable
-private fun BagIllustration(modifier: Modifier) {
+private fun BagIllustration(modifier: Modifier, body: Color, accent: Color) {
+    val shadow = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
     Canvas(modifier) {
         val scale = size.minDimension / 84f
         withTransform({ scale(scale, scale, pivot = Offset.Zero); rotate(9f, Offset(42f, 42f)) }) {
-            drawCircle(Ink.copy(alpha = 0.07f), 35f, Offset(44f, 46f))
-            drawPath(Path().apply { moveTo(19f, 28f); lineTo(65f, 28f); lineTo(70f, 74f); lineTo(14f, 74f); close() }, Green)
-            drawPath(Path().apply { moveTo(30f, 31f); lineTo(30f, 21f); cubicTo(30f, 4f, 54f, 4f, 54f, 21f); lineTo(54f, 31f) }, Green, style = Stroke(4f, cap = StrokeCap.Round))
-            drawPath(Path().apply { moveTo(29f, 49f); lineTo(39f, 59f); lineTo(56f, 40f) }, Yellow, style = Stroke(4f, cap = StrokeCap.Round))
+            drawCircle(shadow, 35f, Offset(44f, 46f))
+            drawPath(Path().apply { moveTo(19f, 28f); lineTo(65f, 28f); lineTo(70f, 74f); lineTo(14f, 74f); close() }, body)
+            drawPath(Path().apply { moveTo(30f, 31f); lineTo(30f, 21f); cubicTo(30f, 4f, 54f, 4f, 54f, 21f); lineTo(54f, 31f) }, body, style = Stroke(4f, cap = StrokeCap.Round))
+            drawPath(Path().apply { moveTo(29f, 49f); lineTo(39f, 59f); lineTo(56f, 40f) }, accent, style = Stroke(4f, cap = StrokeCap.Round))
         }
     }
 }
