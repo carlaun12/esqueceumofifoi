@@ -1,53 +1,299 @@
 package com.esqueceu.app
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import java.util.prefs.Preferences
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.ApplicationScope
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.awt.Dimension
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
-fun main() = application {
-    val store = remember { DesktopShoppingStore() }
-    var loaded by remember { mutableStateOf(runCatching { store.load() }) }
+private val HELP = """
+--sync-service         host de sincronização em segundo plano (sem janela)
+--install-sync-service instala o serviço systemd do usuário
+--help                 mostra estas opções
+""".trimIndent()
+
+fun main(args: Array<String>) {
+    when (args.firstOrNull()) {
+        "--sync-service" -> runSyncService()
+        "--install-sync-service" -> installDesktopSyncService()
+        "--help" -> println(HELP)
+        else -> application { EsqueceuWindow() }
+    }
+}
+
+/**
+ * Host de sincronização sem AWT (o AppImage traz a própria JVM). O cleanup acontece
+ * dentro do shutdown hook, com countDown no finally, para a JVM não encerrar antes.
+ */
+private fun runSyncService() {
+    val host = DesktopSyncHost()
+    val closed = AtomicBoolean(false)
+    val closeHost: () -> Unit = {
+        if (closed.compareAndSet(false, true)) {
+            runCatching { host.close() }
+                .onFailure { System.err.println("Falha ao encerrar o host: ${it.message}") }
+        }
+    }
+    try {
+        host.start()
+    } catch (failure: Throwable) {
+        closeHost()
+        throw failure
+    }
+    val stopped = CountDownLatch(1)
+    val hook = Thread {
+        try {
+            closeHost()
+        } finally {
+            stopped.countDown()
+        }
+    }
+    Runtime.getRuntime().addShutdownHook(hook)
+    stopped.await()
+    runCatching { Runtime.getRuntime().removeShutdownHook(hook) }
+    closeHost()
+}
+
+@Composable
+private fun ApplicationScope.EsqueceuWindow() {
     val windowState = rememberWindowState(width = 500.dp, height = 820.dp)
-
-    Window(onCloseRequest = ::exitApplication, title = APP_NAME, state = windowState) {
+    // Preferência local do usuário (java.util.prefs). Ausente -> segue o tema do sistema.
+    val prefs = remember { runCatching { Preferences.userRoot().node("com/esqueceu/app") }.getOrNull() }
+    var stored: Boolean? by remember {
+        mutableStateOf(
+            runCatching {
+                val raw = prefs?.get(DESKTOP_DARK_THEME_KEY, null)
+                raw?.toBooleanStrictOrNull()
+            }.getOrNull(),
+        )
+    }
+    Window(onCloseRequest = { exitApplication() }, title = APP_NAME, state = windowState) {
         window.minimumSize = Dimension(380, 600)
-        EsqueceuTheme {
-            val result = loaded
-            if (result.isSuccess) {
-                ShoppingApp(initial = result.getOrThrow(), persist = { store.save(it) })
-            } else {
-                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Não foi possível abrir sua lista.", fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold, color = androidx.compose.material3.MaterialTheme.colorScheme.onBackground)
-                        Spacer(Modifier.height(8.dp))
-                        Text(result.exceptionOrNull()?.message ?: "Erro desconhecido.",
-                            fontSize = 14.sp, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = { loaded = runCatching { store.load() } },
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
-                            Text("Tentar novamente")
-                        }
+        val darkTheme = stored ?: isSystemInDarkTheme()
+        EsqueceuTheme(darkTheme = darkTheme) {
+            SyncScreen(
+                themeControls = {
+                    ThemeToggle(darkTheme = darkTheme) {
+                        val next = !darkTheme
+                        stored = next
+                        runCatching { prefs?.putBoolean(DESKTOP_DARK_THEME_KEY, next) }
+                            .onFailure { System.err.println("Não foi possível salvar o tema: ${it.message}") }
+                    }
+                },
+            )
+        }
+    }
+}
+
+private const val DESKTOP_DARK_THEME_KEY = "darkTheme"
+
+private data class SyncSnapshot(val config: DesktopSyncConfig, val data: ShoppingData, val lastSync: Long)
+
+private fun peerOf(config: DesktopSyncConfig) = SyncPeer(config.hostId, "127.0.0.1", config.port)
+
+private suspend fun fetchState(): SyncSnapshot {
+    val config = readDesktopSyncConfig()
+    val response = SyncWire.request(peerOf(config), config.code, JSONObject().put("op", "state"))
+    val doc = decodeSyncDoc(response.getJSONObject("doc").toString())
+    return SyncSnapshot(config, doc.shoppingData(), response.optLong("lastSync"))
+}
+
+private fun formatTime(value: Long): String = SimpleDateFormat("dd/MM HH:mm").format(Date(value))
+
+/** Normaliza o código em 16 caracteres e o exibe em quatro grupos de quatro, numa linha só. */
+private fun formatCode(raw: String): String {
+    val clean = raw.uppercase().filter { it.isLetterOrDigit() }.take(16)
+    return clean.chunked(4).joinToString("-")
+}
+
+@Composable
+private fun SyncScreen(themeControls: @Composable () -> Unit = {}) {
+    val scope = rememberCoroutineScope()
+    val lock = remember { Mutex() }
+    var data by remember { mutableStateOf<ShoppingData?>(null) }
+    var code by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Conectando ao serviço local...") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var lastSync by remember { mutableStateOf(0L) }
+    var saving by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf(false) }
+    var installing by remember { mutableStateOf(false) }
+    var showCode by remember { mutableStateOf(false) }
+    var revision by remember { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            if (!saving) {
+                val seen = revision
+                val result = runCatching { withContext(Dispatchers.IO) { lock.withLock { fetchState() } } }
+                // Só aplica se nenhuma edição otimista ocorreu durante a ida ao host.
+                if (revision == seen && !saving) {
+                    result.onSuccess { snapshot ->
+                        code = snapshot.config.code
+                        data = snapshot.data
+                        lastSync = snapshot.lastSync
+                        status = "Sincronizado"
+                    }.onFailure {
+                        status = "Serviço local indisponível"
                     }
                 }
+            }
+        }
+    }
+
+    val current = data
+    if (current == null) {
+        SetupScreen(installing, error ?: status) {
+            installing = true
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { installDesktopSyncService() } }
+                    .onSuccess { status = "Sincronização ativada" }
+                    .onFailure { error = it.message?.takeIf { message -> message.isNotBlank() }
+                        ?: "Falha ao ativar a sincronização" }
+                installing = false
+            }
+        }
+        return
+    }
+
+    fun submit(base: ShoppingData, next: ShoppingData): Boolean {
+        if (pending) return false
+        pending = true
+        saving = true
+        revision += 1
+        val confirmed = current
+        data = next
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    lock.withLock {
+                        val config = readDesktopSyncConfig()
+                        val request = JSONObject()
+                            .put("op", "edit")
+                            .put("base", JSONObject(encodeShoppingData(base)))
+                            .put("next", JSONObject(encodeShoppingData(next)))
+                        val response = SyncWire.request(peerOf(config), config.code, request)
+                        val doc = decodeSyncDoc(response.getJSONObject("doc").toString())
+                        SyncSnapshot(config, doc.shoppingData(), response.optLong("lastSync"))
+                    }
+                }
+            }.onSuccess { snapshot ->
+                data = snapshot.data
+                lastSync = snapshot.lastSync
+                status = "Sincronizado"
+                error = null
+            }.onFailure {
+                data = confirmed
+                status = "Não sincronizado"
+                error = "Não foi possível salvar; tente novamente."
+            }
+            saving = false
+            pending = false
+        }
+        return true
+    }
+
+    SyncedShoppingApp(
+        themeControls = themeControls,
+        data = current,
+        onChange = { base, next -> submit(base, next) },
+        syncControls = {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                val label = if (saving) "Salvando..."
+                else if (lastSync > 0) "$status — ${formatTime(lastSync)}" else status
+                Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val failure = error
+                if (failure != null) {
+                    Text(failure, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { error = null }) { Text("Dispensar aviso") }
+                }
+                TextButton(onClick = { showCode = true }) { Text("Vincular celular") }
+            }
+        },
+    )
+
+    if (showCode) {
+        AlertDialog(
+            onDismissRequest = { showCode = false },
+            confirmButton = { TextButton(onClick = { showCode = false }) { Text("Fechar") } },
+            title = { Text("Vincular celular") },
+            text = {
+                Column {
+                    Text(
+                        formatCode(code),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("No celular, abra Sincronizacao e digite este codigo uma vez.")
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "O servico roda neste computador; o celular precisa estar na mesma rede.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SetupScreen(busy: Boolean, message: String, onActivate: () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Sincronização desativada", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Ative o serviço para salvar suas compras e sincronizar com o celular.",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(message, fontSize = 14.sp, color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onActivate, enabled = !busy) {
+                Text(if (busy) "Ativando..." else "Ativar sincronização")
             }
         }
     }

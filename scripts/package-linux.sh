@@ -39,6 +39,17 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr"
 cp -R "$DIST/." "$APPDIR/usr/"
 
+# jpackage/Compose omite bin/java (--strip-native-commands); embute o launcher do JDK17.
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  echo "JDK17 sem bin/java executável (JAVA_HOME=${JAVA_HOME:-<vazio>})." >&2
+  exit 1
+fi
+if [ ! -x "$APPDIR/usr/lib/runtime/bin/java" ]; then
+  mkdir -p "$APPDIR/usr/lib/runtime/bin"
+  cp "$JAVA_HOME/bin/java" "$APPDIR/usr/lib/runtime/bin/java"
+  chmod +x "$APPDIR/usr/lib/runtime/bin/java"
+fi
+
 cp "$ROOT/packaging/linux/AppRun" "$APPDIR/AppRun"
 cp "$ROOT/packaging/linux/esqueceu.desktop" "$APPDIR/esqueceu.desktop"
 cp "$ROOT/packaging/linux/esqueceu.svg" "$APPDIR/esqueceu.svg"

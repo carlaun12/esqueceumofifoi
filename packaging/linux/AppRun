@@ -8,4 +8,10 @@ if [ -z "${APPDIR:-}" ]; then
     APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 fi
 
+case "${1:-}" in
+    --sync-service|--install-sync-service|--help)
+        exec "$APPDIR/usr/lib/runtime/bin/java" -Djava.awt.headless=true -cp "$APPDIR/usr/lib/app/*" com.esqueceu.app.MainKt "$@"
+        ;;
+esac
+
 exec "$APPDIR/usr/bin/EsqueceuMoFiFoi" "$@"
