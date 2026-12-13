@@ -26,6 +26,7 @@ const val SYNC_MAX_UNIT = 20
 const val SYNC_MAX_NOTE = 500
 const val SYNC_MAX_LINK = 2_000
 const val SYNC_MAX_PRICE = 100_000_000L
+internal const val SYNC_DOC_VERSION = 3
 
 internal fun syncValidId(id: String): Boolean =
     id.isNotBlank() && id.length <= SYNC_MAX_ID && id.none { it.isWhitespace() }
@@ -34,7 +35,7 @@ internal fun syncValidList(list: ShoppingList): Boolean =
     syncValidId(list.id) && list.name.isNotBlank() && list.name.length <= SYNC_MAX_LIST_NAME
 
 internal fun syncValidItem(item: ShoppingItem): Boolean =
-    syncValidId(item.id) && syncValidId(item.listId) &&
+    syncValidId(item.id) && item.tagIds.size <= SYNC_MAX_RECORDS && item.tagIds.all(::syncValidId) &&
         item.name.isNotBlank() && item.name.length <= SYNC_MAX_ITEM_NAME &&
         item.unit.length <= SYNC_MAX_UNIT && item.note.length <= SYNC_MAX_NOTE &&
         item.link.length <= SYNC_MAX_LINK &&
@@ -73,7 +74,7 @@ internal fun validateShoppingData(data: ShoppingData) {
     data.lists.forEach { require(syncValidList(it)) { "lista inválida" } }
     data.items.forEach { item ->
         require(syncValidItem(item)) { "item inválido" }
-        require(item.listId in listIds) { "item referencia lista inexistente" }
+        require(listIds.containsAll(item.tagIds)) { "item referencia tag inexistente" }
     }
 }
 
@@ -90,10 +91,13 @@ fun migrateSync(data: ShoppingData, deviceId: String = UUID.randomUUID().toStrin
 }
 
 fun SyncDoc.shoppingData(): ShoppingData {
-    val live = lists.filterValues { it.value != null }.keys
+    val tags = lists.values.mapNotNull { it.value }.sortedBy { it.id }
+    val liveTagIds = tags.mapTo(mutableSetOf()) { it.id }
     return ShoppingData(
-        lists.values.mapNotNull { it.value }.filter { it.id in live }.sortedBy { it.id },
-        items.values.mapNotNull { it.value }.filter { it.listId in live }.sortedBy { it.id },
+        tags,
+        items.values.mapNotNull { it.value }.sortedBy { it.id }.map { item ->
+            if (liveTagIds.containsAll(item.tagIds)) item else item.copy(tagIds = item.tagIds intersect liveTagIds)
+        },
     )
 }
 
@@ -102,12 +106,12 @@ private fun SyncStamp.beats(other: SyncStamp): Boolean = when {
     else -> deviceId > other.deviceId
 }
 
-private fun <V> pickRecord(av: V?, sa: SyncStamp, bv: V?, sb: SyncStamp): Pair<V?, SyncStamp> = when {
+private fun <V> pickRecord(av: V?, sa: SyncStamp, bv: V?, sb: SyncStamp, tieKey: (V) -> String): Pair<V?, SyncStamp> = when {
     sa.beats(sb) -> av to sa
     sb.beats(sa) -> bv to sb
     av == null -> null to sa
     bv == null -> null to sa
-    av.toString() >= bv.toString() -> av to sa
+    tieKey(av) >= tieKey(bv) -> av to sa
     else -> bv to sa
 }
 
@@ -117,6 +121,7 @@ private fun <R, V> mergeRecords(
     value: (R) -> V?,
     stamp: (R) -> SyncStamp,
     build: (V?, SyncStamp) -> R,
+    tieKey: (V) -> String = { it.toString() },
 ): Map<String, R> {
     val out = LinkedHashMap<String, R>()
     (local.keys + remote.keys).forEach { id ->
@@ -126,7 +131,7 @@ private fun <R, V> mergeRecords(
             a == null -> b!!
             b == null -> a
             else -> {
-                val (v, s) = pickRecord(value(a), stamp(a), value(b), stamp(b))
+                val (v, s) = pickRecord(value(a), stamp(a), value(b), stamp(b), tieKey)
                 build(v, s)
             }
         }
@@ -141,7 +146,9 @@ fun mergeSync(local: SyncDoc, remote: SyncDoc): SyncDoc {
         local.deviceId,
         maxOf(local.clock, remote.clock),
         mergeRecords(local.lists, remote.lists, { it.value }, { it.stamp }, ::SyncedList),
-        mergeRecords(local.items, remote.items, { it.value }, { it.stamp }, ::SyncedItem),
+        mergeRecords(local.items, remote.items, { it.value }, { it.stamp }, ::SyncedItem) {
+            it.copy(tagIds = it.tagIds.toSortedSet()).toString()
+        },
     )
     validateSyncDoc(merged)
     return merged
@@ -182,14 +189,8 @@ fun editSync(current: SyncDoc, base: ShoppingData, next: ShoppingData): SyncDoc 
     return updated
 }
 
-private fun itemJson(item: ShoppingItem) = JSONObject()
-    .put("id", item.id).put("listId", item.listId).put("name", item.name)
-    .put("quantity", item.quantity.toPlainString()).put("unit", item.unit)
-    .put("priceCents", item.priceCents ?: JSONObject.NULL).put("note", item.note)
-    .put("link", item.link).put("purchased", item.purchased)
-
 fun encodeSyncDoc(doc: SyncDoc): String {
-    val root = JSONObject().put("version", 2).put("deviceId", doc.deviceId).put("clock", doc.clock)
+    val root = JSONObject().put("version", SYNC_DOC_VERSION).put("deviceId", doc.deviceId).put("clock", doc.clock)
     root.put("lists", JSONArray().apply {
         doc.lists.toSortedMap().forEach { (id, rec) ->
             put(JSONObject().put("id", id).put("counter", rec.stamp.counter).put("deviceId", rec.stamp.deviceId)
@@ -199,7 +200,7 @@ fun encodeSyncDoc(doc: SyncDoc): String {
     root.put("items", JSONArray().apply {
         doc.items.toSortedMap().forEach { (id, rec) ->
             put(JSONObject().put("id", id).put("counter", rec.stamp.counter).put("deviceId", rec.stamp.deviceId)
-                .put("value", rec.value?.let { itemJson(it) } ?: JSONObject.NULL))
+                .put("value", rec.value?.let(::encodeShoppingItem) ?: JSONObject.NULL))
         }
     })
     return root.toString()
@@ -212,9 +213,10 @@ private fun stampOf(obj: JSONObject, clock: Long): SyncStamp {
     return SyncStamp(counter, deviceId)
 }
 
-fun decodeSyncDoc(saved: String): SyncDoc {
+fun decodeSyncDoc(saved: String, allowLegacy: Boolean = true): SyncDoc {
     val root = JSONObject(saved)
-    require(root.optInt("version") == 2) { "Versão de sync não suportada" }
+    val version = root.optInt("version")
+    require(version == SYNC_DOC_VERSION || (allowLegacy && version == 2)) { "Versão de sync não suportada" }
     val deviceId = root.getString("deviceId")
     require(syncValidId(deviceId)) { "deviceId inválido" }
     val clock = root.getLong("clock")
@@ -239,15 +241,8 @@ fun decodeSyncDoc(saved: String): SyncDoc {
         val id = obj.getString("id")
         require(syncValidId(id) && !items.containsKey(id)) { "id de item inválido" }
         val stamp = stampOf(obj, clock)
-        val value = if (obj.isNull("value")) null else obj.getJSONObject("value").let { o ->
-            ShoppingItem(
-                id = o.getString("id"), listId = o.getString("listId"), name = o.getString("name"),
-                quantity = requireNotNull(parseQuantity(o.getString("quantity"))),
-                unit = o.getString("unit"),
-                priceCents = if (o.isNull("priceCents")) null else o.getLong("priceCents"),
-                note = o.getString("note"), link = o.getString("link"), purchased = o.getBoolean("purchased"),
-            )
-        }
+        val value = if (obj.isNull("value")) null else
+            decodeShoppingItem(obj.getJSONObject("value"), legacy = version == 2)
         value?.let { require(it.id == id) { "chave divergente de item" } }
         items[id] = SyncedItem(value, stamp)
     }

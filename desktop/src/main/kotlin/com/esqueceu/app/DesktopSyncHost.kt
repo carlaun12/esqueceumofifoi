@@ -263,8 +263,8 @@ class DesktopSyncHost(
             }
             "edit" -> {
                 require(loopback) { "edit exige laço local" }
-                val base = decodeShoppingData(request.getJSONObject("base").toString())
-                val next = decodeShoppingData(request.getJSONObject("next").toString())
+                val base = decodeShoppingData(request.getJSONObject("base").toString(), allowLegacy = false)
+                val next = decodeShoppingData(request.getJSONObject("next").toString(), allowLegacy = false)
                 if (repository.edit(base, next)) {
                     payload.put("ok", true).put("doc", JSONObject(encodeSyncDoc(repository.snapshot()))).put("lastSync", lastSync.get())
                 } else {
@@ -272,7 +272,11 @@ class DesktopSyncHost(
                 }
             }
             "exchange" -> {
-                val remote = decodeSyncDoc(request.getJSONObject("doc").toString())
+                val document = request.getJSONObject("doc")
+                if (document.optInt("version") != SYNC_DOC_VERSION) {
+                    return payload.put("ok", false).put("error", "Atualize o app nos dois aparelhos para sincronizar")
+                }
+                val remote = decodeSyncDoc(document.toString(), allowLegacy = false)
                 if (remote.deviceId == config.hostId) {
                     payload.put("ok", false).put("error", "Dispositivo de origem é este host")
                 } else {

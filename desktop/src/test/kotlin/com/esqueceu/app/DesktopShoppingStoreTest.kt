@@ -23,7 +23,7 @@ class DesktopShoppingStoreTest {
         items = listOf(
             ShoppingItem(
                 id = "11111111-1111-1111-1111-111111111111",
-                listId = "mercado",
+                tagIds = setOf("mercado"),
                 name = "Arroz",
                 quantity = BigDecimal("1.500"),
                 unit = "kg",
@@ -49,7 +49,7 @@ class DesktopShoppingStoreTest {
 
         val item = reloaded.items[0]
         assertEquals("Arroz", item.name)
-        assertEquals("mercado", item.listId)
+        assertEquals(setOf("mercado"), item.tagIds)
         assertEquals(BigDecimal("1.500"), item.quantity)
         assertEquals("kg", item.unit)
         assertEquals(1990L, item.priceCents)

@@ -1,7 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val signingDirectory = file("${System.getProperty("user.home")}/.config/esqueceu-mo-fi-foi")
+val signingPropertiesFile = signingDirectory.resolve("signing.properties")
+val releaseSigning = signingPropertiesFile.takeIf { it.isFile }?.inputStream()?.use { input ->
+    Properties().apply { load(input) }
 }
 
 android {
@@ -13,6 +21,23 @@ android {
         targetSdk = 36
         versionCode = 2
         versionName = "0.2.0-beta.1"
+    }
+    if (releaseSigning != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = signingDirectory.resolve("release.p12")
+                storeType = "PKCS12"
+                keyAlias = "esqueceu-release"
+                val password = checkNotNull(releaseSigning.getProperty("storePassword")) {
+                    "storePassword ausente em ${signingPropertiesFile.path}"
+                }
+                storePassword = password
+                keyPassword = password
+            }
+        }
+        buildTypes.named("release") {
+            signingConfig = signingConfigs.getByName("release")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {

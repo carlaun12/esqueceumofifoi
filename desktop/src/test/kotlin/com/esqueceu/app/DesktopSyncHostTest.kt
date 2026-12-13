@@ -48,7 +48,7 @@ class DesktopSyncHostTest {
     private fun list(id: String, name: String) = ShoppingList(id, name)
 
     private fun item(id: String, listId: String, name: String) = ShoppingItem(
-        id = id, listId = listId, name = name, quantity = BigDecimal.ONE,
+        id = id, tagIds = setOf(listId), name = name, quantity = BigDecimal.ONE,
         unit = "un", priceCents = null, note = "", link = "", purchased = false,
     )
 

@@ -13,11 +13,11 @@ Baixe o APK Android ou o AppImage Linux x86_64 na [versão beta](https://github.
 
 O APK de desenvolvimento compilado fica em `app/build/outputs/apk/debug/app-debug.apk`. Copie para seu Android e abra o arquivo para instalar. O app começa com listas e itens demonstrativos.
 
-- Crie listas pelo botão no cabeçalho ou pelo `+` ao lado das listas.
+- Crie tags pelo botão no cabeçalho ou pelo `+` ao lado dos filtros.
 - Adicione um item usando apenas o nome; quantidade começa em 1.
-- Toque no item para editar quantidade, unidade, preço, observação e link, ou excluí-lo.
-- Marque a caixa para mover para Comprados. Desmarque nessa aba para devolver à lista.
-- Use as listas e a busca para filtrar itens. O resumo considera a lista selecionada, independentemente da busca.
+- Toque no item para editar tags, quantidade, unidade, preço, observação e link, ou excluí-lo.
+- Marque a caixa para mover para Comprados. Desmarque nessa aba para voltar a A comprar.
+- Um item pode ter nenhuma, uma ou várias tags. Use as tags e a busca para filtrar. O resumo considera a tag selecionada, independentemente da busca. Em **Tudo**, cada item conta uma vez.
 - O botão de lua/sol no cabeçalho alterna entre tema claro e escuro, no Android e no Linux. A escolha fica salva neste aparelho; antes da primeira escolha, o app segue o tema do sistema quando disponível.
 - Preços são unitários, em reais, e aceitam vírgula decimal. Itens sem preço são identificados separadamente.
 
@@ -71,7 +71,7 @@ Fechar a interface Android mantém o serviço de sincronização com notificaç�
 
 ### Merge e conflitos
 
-- Listas diferentes dos dois aparelhos são mescladas.
+- Tags diferentes dos dois aparelhos são mescladas. As listas de versões anteriores são convertidas em tags, preservando os vínculos dos itens. Atualize o Android e o serviço Linux para a versão com tags para sincronizar entre eles.
 - Itens são unidos por ID; itens não são agrupados pelo nome, então o mesmo nome em aparelhos diferentes continua sendo dois itens.
 - Conflito no mesmo item resolve por last-write-wins com contador lógico e `deviceId`.
 - Tombstones impedem que um snapshot antigo ressuscite um item apagado.
@@ -116,6 +116,12 @@ JAVA_TOOL_OPTIONS=-Djava.awt.headless=true ./gradlew :desktop:test
 ```
 
 A prévia Compose `ShoppingPreview` em `ShoppingPreview.kt` permite visualizar a tela inicial no Android Studio. Para execução, use um emulador ou aparelho Android. As versões de Gradle, Kotlin e Compose foram fixadas para aproveitar a cadeia de ferramentas disponível.
+
+### APK Android assinado
+
+Mantenha o keystore `release.p12` e o arquivo `signing.properties` em `~/.config/esqueceu-mo-fi-foi/`. O keystore usa o alias `esqueceu-release` e o arquivo de propriedades contém a senha em `storePassword`. Guarde uma cópia privada dos dois arquivos para usar a mesma chave em futuros builds ou em outro computador.
+
+Com os dois arquivos configurados, `./gradlew :app:assembleRelease` gera o APK assinado em `app/build/outputs/apk/release/app-release.apk`. Para distribuir uma nova versão, aumente o `versionCode` e use a mesma chave. Só o certificado público ou sua impressão digital podem ser compartilhados. Mantenha o keystore e a senha fora do Git.
 
 ## Estrutura
 

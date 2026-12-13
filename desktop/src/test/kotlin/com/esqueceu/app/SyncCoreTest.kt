@@ -15,7 +15,7 @@ class SyncCoreTest {
     private fun list(id: String = "l1", name: String = "Lista") = ShoppingList(id, name)
 
     private fun item(id: String, listId: String = "l1", quantity: String = "1") =
-        ShoppingItem(id = id, listId = listId, name = "Item $id", quantity = BigDecimal(quantity))
+        ShoppingItem(id = id, tagIds = setOf(listId), name = "Item $id", quantity = BigDecimal(quantity))
 
     private fun data(vararg items: ShoppingItem, lists: List<ShoppingList> = listOf(list())) =
         ShoppingData(lists, items.toList())
@@ -30,6 +30,33 @@ class SyncCoreTest {
         val back = decodeSyncDoc(encodeSyncDoc(doc))
         assertEquals(doc, back)
         assertEquals(sampleData().items.size, back.shoppingData().items.size)
+    }
+
+    @Test
+    fun legacyListBecomesTagInLocalAndSyncedData() {
+        val legacyItem = """{"id":"a","listId":"l1","name":"Item a","quantity":"1","unit":"un","priceCents":null,"note":"","link":"","purchased":false}"""
+        val legacyLists = """[{"id":"l1","name":"Lista"}]"""
+        val local = decodeShoppingData("""{"version":1,"lists":$legacyLists,"items":[$legacyItem]}""")
+        val synced = decodeSyncDoc(docJson(
+            """[{"id":"l1","counter":0,"deviceId":"dev","value":{"id":"l1","name":"Lista"}}]""",
+            """[{"id":"a","counter":0,"deviceId":"dev","value":$legacyItem}]""",
+        )).shoppingData()
+
+        assertEquals(data(item("a")), local)
+        assertEquals(local, synced)
+    }
+
+    @Test
+    fun multipleAndEmptyTagsSurviveStorageAndSync() {
+        val tags = listOf(list(), list("l2", "Outra"))
+        val original = data(item("a"), lists = tags)
+        val edited = data(item("a").copy(tagIds = setOf("l2", "l1")),
+            item("b").copy(tagIds = emptySet()), lists = tags)
+        val local = editSync(migrateSync(original, "local"), original, edited)
+        val remote = migrateSync(original, "remote")
+
+        assertEquals(edited, decodeShoppingData(encodeShoppingData(edited)))
+        assertEquals(edited, mergeSync(remote, decodeSyncDoc(encodeSyncDoc(local))).shoppingData())
     }
 
     @Test
@@ -53,7 +80,7 @@ class SyncCoreTest {
     fun migrateRejectsExcessiveQuantityScale() {
         assertThrows(IllegalArgumentException::class.java) {
             migrateSync(ShoppingData(listOf(list()), listOf(
-                ShoppingItem(id = "a", listId = "l1", name = "A", quantity = BigDecimal("1.0001")))))
+                ShoppingItem(id = "a", tagIds = setOf("l1"), name = "A", quantity = BigDecimal("1.0001")))))
         }
     }
 
@@ -126,7 +153,7 @@ class SyncCoreTest {
     fun mergeInvalidRemoteThrows() {
         val local = migrateSync(data(item("a")))
         val bad = SyncDoc("dev2", 1L, emptyMap(), mapOf("c" to SyncedItem(
-            ShoppingItem(id = "c", listId = "l1", name = "C", quantity = BigDecimal("1.0001")),
+            ShoppingItem(id = "c", tagIds = setOf("l1"), name = "C", quantity = BigDecimal("1.0001")),
             SyncStamp(1L, "dev2"))))
         assertThrows(IllegalArgumentException::class.java) { mergeSync(local, bad) }
     }
@@ -165,13 +192,14 @@ class SyncCoreTest {
     }
 
     @Test
-    fun tombstonedListHidesOrphanItemsDeterministically() {
+    fun tombstonedTagDoesNotHideItems() {
         val base = data(item("a"))
-        val doc = migrateSync(base)
-        val updated = editSync(doc, base, data(lists = emptyList()))
-        val view = updated.shoppingData()
+        val doc = migrateSync(base, "local")
+        val remoteBase = data(lists = base.lists)
+        val remote = editSync(migrateSync(remoteBase, "remote"), remoteBase, data(lists = emptyList()))
+        val view = mergeSync(doc, remote).shoppingData()
         assertTrue(view.lists.isEmpty())
-        assertTrue(view.items.isEmpty())
+        assertEquals(listOf(item("a").copy(tagIds = emptySet())), view.items)
     }
 
     @Test
@@ -192,7 +220,7 @@ class SyncCoreTest {
         assertTrue(repo.edit(base, next))
         assertEquals(2, repo.state.value.items.size)
         assertEquals(1, persisted)
-        val bad = data(item("a"), item("b"), ShoppingItem(id = "c", listId = "missing", name = "C"))
+        val bad = data(item("a"), item("b"), ShoppingItem(id = "c", tagIds = setOf("missing"), name = "C"))
         assertFalse(repo.edit(next, bad))
         assertEquals(2, repo.state.value.items.size)
         assertEquals(1, persisted)
@@ -206,7 +234,7 @@ class SyncCoreTest {
         repo.merge(remote)
         assertEquals(2, repo.state.value.items.size)
         val bad = SyncDoc("dev3", 1L, emptyMap(), mapOf("c" to SyncedItem(
-            ShoppingItem(id = "c", listId = "l1", name = "C", quantity = BigDecimal("1.0001")),
+            ShoppingItem(id = "c", tagIds = setOf("l1"), name = "C", quantity = BigDecimal("1.0001")),
             SyncStamp(1L, "dev3"))))
         assertThrows(IllegalArgumentException::class.java) { repo.merge(bad) }
         assertEquals(2, repo.state.value.items.size)

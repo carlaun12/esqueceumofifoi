@@ -19,12 +19,12 @@ class ShoppingUiTest {
     val compose = createComposeRule()
 
     private fun initial() = ShoppingData(
-        lists = listOf(ShoppingList(id = "mercado", name = "Mercado")),
+        lists = emptyList(),
         items = emptyList()
     )
 
     @Test
-    fun adicionarItemSalvaEExibeNaListaNoTemaEscuro() {
+    fun adicionarItemSemTagsSalvaEExibeNoTemaEscuro() {
         var lastSaved: ShoppingData? = null
 
         compose.setContent {
@@ -47,12 +47,13 @@ class ShoppingUiTest {
             .onNode(hasSetTextAction() and hasAnyDescendant(hasText("Nome do item")), useUnmergedTree = true)
             .performTextInput("Arroz")
 
-        compose.onNodeWithText("Colocar na lista").performScrollTo().performClick()
+        compose.onNodeWithText("Salvar item").performScrollTo().performClick()
         compose.waitForIdle()
 
         val saved = lastSaved
         assertNotNull("persist deveria ter sido chamado", saved)
         assertTrue("item salvo deveria existir", saved!!.items.any { it.name == "Arroz" })
+        assertTrue(saved.items.single().tagIds.isEmpty())
 
         compose.onNodeWithText("Arroz").assertExists()
     }

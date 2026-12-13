@@ -335,7 +335,7 @@ class AndroidSyncService : Service() {
                 .put("op", "exchange")
                 .put("doc", JSONObject(encodeSyncDoc(current.repository.snapshot())))
             val response = SyncWire.request(peer, code, payload, ::openConnection)
-            val remote = decodeSyncDoc(responseDoc(response))
+            val remote = decodeSyncDoc(responseDoc(response), allowLegacy = false)
             return current.acceptExchange(code, expected, peer.hostId, remote)
         } catch (error: CancellationException) {
             throw error

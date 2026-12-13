@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -114,12 +115,12 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
 @Composable
 fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData) -> Boolean,
     syncControls: @Composable () -> Unit = {}, themeControls: @Composable () -> Unit = {}) {
-    var selectedList by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var purchased by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showNewList by rememberSaveable { mutableStateOf(false) }
+    var showNewTag by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     fun update(next: ShoppingData): Boolean {
@@ -128,7 +129,7 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
         return saved
     }
     LaunchedEffect(data.lists) {
-        if (selectedList != null && data.lists.none { it.id == selectedList }) selectedList = null
+        if (selectedTag != null && data.lists.none { it.id == selectedTag }) selectedTag = null
     }
     LaunchedEffect(data.items) {
         val id = editingId
@@ -137,10 +138,12 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
             scope.launch { snackbar.showSnackbar("Este item não existe mais.") }
         }
     }
-    val listItems = data.items.filter { selectedList == null || it.listId == selectedList }
-    val visible = listItems.filter { it.purchased == purchased &&
+    val tagFilter = selectedTag
+    val filteredItems = data.items.filter { tagFilter == null || tagFilter in it.tagIds }
+    val visible = filteredItems.filter { it.purchased == purchased &&
         (it.name.contains(search, ignoreCase = true) || it.note.contains(search, ignoreCase = true)) }
-    val pending = listItems.filterNot { it.purchased }
+    val pending = filteredItems.filterNot { it.purchased }
+    val tagsById = data.lists.associateBy { it.id }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -151,12 +154,12 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                     Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Já comprado", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(money(listItems.filter { it.purchased }.sumOf { it.totalCents ?: 0L }),
+                            Text(money(filteredItems.filter { it.purchased }.sumOf { it.totalCents ?: 0L }),
                                 fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         }
                         Button(onClick = {
                             editingId = null
-                            if (data.lists.isEmpty()) showNewList = true else showEditor = true
+                            showEditor = true
                         },
                             shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(horizontal = 20.dp),
                             modifier = Modifier.height(54.dp)) {
@@ -182,8 +185,8 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                             fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp,
                             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, modifier = Modifier.weight(1f))
                         themeControls()
-                        IconButton(onClick = { showNewList = true }) {
-                            Glyph("lists", modifier = Modifier.semantics { contentDescription = "Criar lista" })
+                        IconButton(onClick = { showNewTag = true }) {
+                            Glyph("lists", modifier = Modifier.semantics { contentDescription = "Criar tag" })
                         }
                     }
                     Column(Modifier.padding(horizontal = 22.dp)) {
@@ -203,22 +206,22 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ListChip("Tudo", selectedList == null) { selectedList = null }
-                        data.lists.forEach { list -> ListChip(list.name, selectedList == list.id) { selectedList = list.id } }
-                        Surface(onClick = { showNewList = true }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        TagChip("Tudo", selectedTag == null) { selectedTag = null }
+                        data.lists.forEach { tag -> TagChip(tag.name, selectedTag == tag.id) { selectedTag = tag.id } }
+                        Surface(onClick = { showNewTag = true }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerLowest,
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
-                            Box(Modifier.size(42.dp).semantics { contentDescription = "Nova lista" }, contentAlignment = Alignment.Center) { Glyph("plus") }
+                            Box(Modifier.size(42.dp).semantics { contentDescription = "Nova tag" }, contentAlignment = Alignment.Center) { Glyph("plus") }
                         }
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (selectedList == null) "Suas compras" else data.lists.firstOrNull { it.id == selectedList }?.name ?: "Suas compras",
+                        Text(tagsById[tagFilter]?.name ?: "Suas compras",
                             fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                        Text("${listItems.count { it.purchased }}/${listItems.size} feitos", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text("${filteredItems.count { it.purchased }}/${filteredItems.size} feitos", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     Row(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 16.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !purchased, onClick = { purchased = false }, label = { Text("A comprar · ${pending.size}") },
                             shape = RoundedCornerShape(12.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.surfaceVariant, selectedLabelColor = MaterialTheme.colorScheme.primary))
-                        FilterChip(selected = purchased, onClick = { purchased = true }, label = { Text("Comprados · ${listItems.count { it.purchased }}") },
+                        FilterChip(selected = purchased, onClick = { purchased = true }, label = { Text("Comprados · ${filteredItems.count { it.purchased }}") },
                             shape = RoundedCornerShape(12.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.surfaceVariant, selectedLabelColor = MaterialTheme.colorScheme.primary))
                     }
                 }
@@ -234,7 +237,8 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                     }
                 }
                 items(visible, key = { it.id }) { item ->
-                    ItemCard(item, data.lists.firstOrNull { it.id == item.listId }?.name.orEmpty(),
+                    val tagNames = item.tagIds.mapNotNull { tagsById[it]?.name }.sorted().joinToString(" · ")
+                    ItemCard(item, tagNames,
                         onToggle = { update(data.copy(items = data.items.map { if (it.id == item.id) it.copy(purchased = !it.purchased) else it })) },
                         onEdit = { editingId = item.id; showEditor = true })
                 }
@@ -247,7 +251,7 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
     }
     if (showEditor) {
         val editing = data.items.firstOrNull { it.id == editingId }
-        ItemEditor(editing, data.lists, selectedList, onDismiss = { showEditor = false },
+        ItemEditor(editing, data.lists, tagFilter, onDismiss = { showEditor = false },
             onSave = { item ->
                 val editingExisting = editingId != null
                 val stillThere = data.items.any { it.id == item.id }
@@ -263,11 +267,11 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                 if (update(data.copy(items = data.items.filterNot { it.id == editingId }))) showEditor = false
             })
     }
-    if (showNewList) NewListDialog(data.lists, onDismiss = { showNewList = false }, onSave = { name ->
-        val list = ShoppingList(UUID.randomUUID().toString(), name)
-        if (update(data.copy(lists = data.lists + list))) {
-            selectedList = list.id
-            showNewList = false
+    if (showNewTag) NewTagDialog(data.lists, onDismiss = { showNewTag = false }, onSave = { name ->
+        val tag = ShoppingList(UUID.randomUUID().toString(), name)
+        if (update(data.copy(lists = data.lists + tag))) {
+            selectedTag = tag.id
+            showNewTag = false
         }
     })
 }
@@ -292,17 +296,18 @@ private fun BudgetCard(items: List<ShoppingItem>) {
 }
 
 @Composable
-private fun ListChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun TagChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = if (selected) scheme.onSurface else scheme.surfaceContainerLowest,
-        border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outline)) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = if (isSelected) scheme.onSurface else scheme.surfaceContainerLowest,
+        modifier = Modifier.semantics { selected = isSelected },
+        border = if (isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outline)) {
         Text(label, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), fontSize = 13.sp,
-            fontWeight = FontWeight.Medium, color = if (selected) scheme.background else scheme.onSurfaceVariant)
+            fontWeight = FontWeight.Medium, color = if (isSelected) scheme.background else scheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun ItemCard(item: ShoppingItem, listName: String, onToggle: () -> Unit, onEdit: () -> Unit) {
+private fun ItemCard(item: ShoppingItem, tagNames: String, onToggle: () -> Unit, onEdit: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(onClick = onEdit, color = scheme.surfaceContainerLowest, shape = RoundedCornerShape(18.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outline),
@@ -318,8 +323,10 @@ private fun ItemCard(item: ShoppingItem, listName: String, onToggle: () -> Unit,
                 Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(quantityLabel(item), color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    Text("  ·  ", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    Text(listName, color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    if (tagNames.isNotEmpty()) {
+                        Text("  ·  ", color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text(tagNames, color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
                 if (item.note.isNotBlank()) Text(item.note, color = scheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
@@ -336,10 +343,10 @@ private fun ItemCard(item: ShoppingItem, listName: String, onToggle: () -> Unit,
 }
 
 @Composable
-private fun ItemEditor(item: ShoppingItem?, lists: List<ShoppingList>, selected: String?, onDismiss: () -> Unit,
+private fun ItemEditor(item: ShoppingItem?, tags: List<ShoppingList>, selected: String?, onDismiss: () -> Unit,
     onSave: (ShoppingItem) -> Unit, onDelete: () -> Unit) {
     var name by rememberSaveable(item?.id) { mutableStateOf(item?.name ?: "") }
-    var listId by rememberSaveable(item?.id) { mutableStateOf(item?.listId ?: selected ?: lists.firstOrNull()?.id.orEmpty()) }
+    var tagIds by rememberSaveable(item?.id) { mutableStateOf(ArrayList(item?.tagIds ?: listOfNotNull(selected))) }
     var quantity by rememberSaveable(item?.id) { mutableStateOf(item?.quantity?.toPlainString()?.replace('.', ',') ?: "1") }
     var unit by rememberSaveable(item?.id) { mutableStateOf(item?.unit ?: "un") }
     var price by rememberSaveable(item?.id) { mutableStateOf(item?.priceCents?.let { BigDecimal.valueOf(it, 2).toPlainString().replace('.', ',') } ?: "") }
@@ -363,9 +370,18 @@ private fun ItemEditor(item: ShoppingItem?, lists: List<ShoppingList>, selected:
             OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, label = { Text("Nome do item") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true, isError = nameError,
                 supportingText = if (nameError) ({ Text("Dê um nome ao item.") }) else null, shape = RoundedCornerShape(14.dp))
-            Text("Em qual lista?", color = scheme.onSurfaceVariant, fontSize = 13.sp)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                lists.forEach { list -> ListChip(list.name, list.id == listId) { listId = list.id } }
+            if (tags.isNotEmpty()) {
+                Text("tags?", color = scheme.onSurfaceVariant, fontSize = 13.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tags.forEach { tag ->
+                        val checked = tag.id in tagIds
+                        TagChip(tag.name, checked) {
+                            tagIds = ArrayList(tagIds).apply {
+                                if (checked) remove(tag.id) else add(tag.id)
+                            }
+                        }
+                    }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(value = quantity, onValueChange = { if (it.length <= 10) quantity = it }, label = { Text("Quantidade") },
@@ -386,12 +402,13 @@ private fun ItemEditor(item: ShoppingItem?, lists: List<ShoppingList>, selected:
             Button(onClick = {
                 attempted = true
                 if (name.isNotBlank() && validQuantity != null && (price.isBlank() || validPrice != null)) {
-                    onSave(ShoppingItem(id = item?.id ?: UUID.randomUUID().toString(), listId = listId, name = name.trim(),
+                    val liveTagIds = tags.mapTo(mutableSetOf()) { it.id }
+                    onSave(ShoppingItem(id = item?.id ?: UUID.randomUUID().toString(), tagIds = tagIds intersect liveTagIds, name = name.trim(),
                         quantity = validQuantity, unit = unit.trim(), priceCents = validPrice, note = note.trim(),
                         link = link.trim(), purchased = item?.purchased ?: false))
                 }
             }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(16.dp)) {
-                Text(if (item == null) "Colocar na lista" else "Salvar alterações", fontWeight = FontWeight.SemiBold)
+                Text(if (item == null) "Salvar item" else "Salvar alterações", fontWeight = FontWeight.SemiBold)
             }
             if (item != null) TextButton(onClick = { confirmDelete = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text("Excluir item", color = MaterialTheme.colorScheme.error)
@@ -399,22 +416,22 @@ private fun ItemEditor(item: ShoppingItem?, lists: List<ShoppingList>, selected:
         }
     }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
-        title = { Text("Excluir ${item?.name}?") }, text = { Text("O item será removido desta lista.") },
+        title = { Text("Excluir ${item?.name}?") }, text = { Text("O item será removido das suas compras.") },
         confirmButton = { TextButton(onClick = onDelete) { Text("Excluir") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } })
 }
 
 @Composable
-private fun NewListDialog(lists: List<ShoppingList>, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+private fun NewTagDialog(tags: List<ShoppingList>, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
-    val duplicate = lists.any { it.name.equals(name.trim(), ignoreCase = true) }
+    val duplicate = tags.any { it.name.equals(name.trim(), ignoreCase = true) }
     AlertDialog(onDismissRequest = onDismiss,
-        title = { Text("Uma lista para quê?", fontFamily = FontFamily.Serif) },
+        title = { Text("Nova tag", fontFamily = FontFamily.Serif) },
         text = { OutlinedTextField(value = name, onValueChange = { if (it.length <= 40) name = it },
-            label = { Text("Nome da lista") }, placeholder = { Text("Viagem, presentes, oficina…") },
+            label = { Text("Nome da tag") }, placeholder = { Text("Viagem, presentes, oficina…") },
             singleLine = true, isError = duplicate,
-            supportingText = if (duplicate) ({ Text("Já existe uma lista com esse nome.") }) else null) },
-        confirmButton = { TextButton(enabled = name.isNotBlank() && !duplicate, onClick = { onSave(name.trim()) }) { Text("Criar lista") } },
+            supportingText = if (duplicate) ({ Text("Já existe uma tag com esse nome.") }) else null) },
+        confirmButton = { TextButton(enabled = name.isNotBlank() && !duplicate, onClick = { onSave(name.trim()) }) { Text("Criar tag") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
 }
 

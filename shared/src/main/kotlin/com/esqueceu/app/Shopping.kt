@@ -12,7 +12,7 @@ data class ShoppingList(val id: String, val name: String)
 
 data class ShoppingItem(
     val id: String = UUID.randomUUID().toString(),
-    val listId: String,
+    val tagIds: Set<String> = emptySet(),
     val name: String,
     val quantity: BigDecimal = BigDecimal.ONE,
     val unit: String = "un",
@@ -48,10 +48,10 @@ fun quantityLabel(item: ShoppingItem): String = item.quantity.stripTrailingZeros
 fun sampleData(): ShoppingData {
     val lists = listOf(ShoppingList("mercado", "Mercado"), ShoppingList("setup", "Setup"), ShoppingList("casa", "Casa"))
     return ShoppingData(lists, listOf(
-        ShoppingItem(id = "banana", listId = "mercado", name = "Banana prata", quantity = BigDecimal("1.5"), unit = "kg", priceCents = 699),
-        ShoppingItem(id = "gpu", listId = "setup", name = "Placa de vídeo", priceCents = 329900, note = "Conferir espaço no gabinete e potência da fonte"),
-        ShoppingItem(id = "cafe", listId = "mercado", name = "Café em grãos", quantity = BigDecimal("2"), unit = "pacotes", priceCents = 2490),
-        ShoppingItem(id = "luminaria", listId = "casa", name = "Luminária de mesa", note = "Luz quente, para o cantinho de leitura"),
-        ShoppingItem(id = "leite", listId = "mercado", name = "Leite integral", quantity = BigDecimal("2"), unit = "L", priceCents = 549, purchased = true),
+        ShoppingItem(id = "banana", tagIds = setOf("mercado"), name = "Banana prata", quantity = BigDecimal("1.5"), unit = "kg", priceCents = 699),
+        ShoppingItem(id = "gpu", tagIds = setOf("setup"), name = "Placa de vídeo", priceCents = 329900, note = "Conferir espaço no gabinete e potência da fonte"),
+        ShoppingItem(id = "cafe", tagIds = setOf("mercado"), name = "Café em grãos", quantity = BigDecimal("2"), unit = "pacotes", priceCents = 2490),
+        ShoppingItem(id = "luminaria", tagIds = setOf("casa"), name = "Luminária de mesa", note = "Luz quente, para o cantinho de leitura"),
+        ShoppingItem(id = "leite", tagIds = setOf("mercado"), name = "Leite integral", quantity = BigDecimal("2"), unit = "L", priceCents = 549, purchased = true),
     ))
 }

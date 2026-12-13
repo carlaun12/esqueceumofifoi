@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -27,14 +28,41 @@ class ShoppingSyncUiTest {
             ShoppingList(id = "viagem", name = "Viagem")
         ),
         items = listOf(
-            ShoppingItem(id = "i1", listId = "mercado", name = "Arroz", quantity = BigDecimal.ONE,
+            ShoppingItem(id = "i1", tagIds = setOf("mercado"), name = "Arroz", quantity = BigDecimal.ONE,
                 unit = "un", priceCents = 500, note = "", link = "", purchased = false),
-            ShoppingItem(id = "i2", listId = "viagem", name = "Mochila", quantity = BigDecimal.ONE,
+            ShoppingItem(id = "i2", tagIds = setOf("viagem"), name = "Mochila", quantity = BigDecimal.ONE,
                 unit = "un", priceCents = null, note = "", link = "", purchased = false)
         )
     )
 
     private fun searchField() = compose.onNode(hasSetTextAction(), useUnmergedTree = true)
+
+    @Test
+    fun itemComDuasTagsApareceNosDoisFiltrosComOMesmoEstado() {
+        var data by mutableStateOf(seed().let { seed ->
+            seed.copy(items = seed.items.map { item ->
+                if (item.id == "i1") item.copy(tagIds = setOf("mercado", "viagem")) else item
+            })
+        })
+        compose.setContent {
+            EsqueceuTheme {
+                SyncedShoppingApp(data = data, onChange = { _, next -> data = next; true })
+            }
+        }
+
+        compose.onNode(hasText("Mercado") and hasClickAction()).performClick()
+        compose.onNodeWithText("Arroz").assertExists()
+        compose.onNodeWithText("Mochila").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Marcar Arroz como comprado").performClick()
+
+        compose.onNode(hasText("Viagem") and hasText("Mochila").not() and hasClickAction()).performClick()
+        compose.onNodeWithText("Arroz").assertDoesNotExist()
+        compose.onNodeWithText("Comprados · 1").performClick()
+        compose.onNodeWithText("Arroz").assertExists()
+
+        compose.onNode(hasText("Tudo") and hasClickAction()).performClick()
+        compose.onNodeWithText("Comprados · 1").assertExists()
+    }
 
     @Test
     fun remotoAtualizaItemSemPerderBusca() {
@@ -72,7 +100,7 @@ class ShoppingSyncUiTest {
 
         remote = remote.copy(
             lists = remote.lists.filterNot { it.id == "viagem" },
-            items = remote.items.filterNot { it.listId == "viagem" }
+            items = remote.items.filterNot { "viagem" in it.tagIds }
         )
         compose.waitForIdle()
 
