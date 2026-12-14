@@ -14,6 +14,14 @@ class SyncRepository(initial: SyncDoc, private val persist: (SyncDoc) -> Boolean
 
     fun snapshot(): SyncDoc = synchronized(lock) { doc }
 
+    fun migrateStorage(migrate: (SyncDoc) -> SyncDoc?): Boolean = synchronized(lock) {
+        val stored = migrate(doc) ?: return@synchronized false
+        validateSyncDoc(stored)
+        doc = stored
+        flow.value = stored.shoppingData()
+        true
+    }
+
     fun edit(base: ShoppingData, next: ShoppingData): Boolean = synchronized(lock) {
         val updated = try {
             editSync(doc, base, next)

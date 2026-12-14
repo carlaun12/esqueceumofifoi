@@ -61,7 +61,33 @@ class AndroidSyncManager(private val context: Context) {
 
     private val deviceId: String by lazy { stableDeviceId() }
 
-    val repository: SyncRepository = SyncRepository(loadDoc()) { persist(it) }
+    private val externalDatabase = ExternalShoppingDatabase(appContext)
+    private val externalStorage = MutableStateFlow(prefs.getBoolean(KEY_EXTERNAL_STORAGE, false))
+    val usesExternalStorage: StateFlow<Boolean> = externalStorage.asStateFlow()
+
+    val repository: SyncRepository = SyncRepository(loadActiveDoc()) { persist(it) }
+
+    fun useExternalStorage(enabled: Boolean): Boolean = repository.migrateStorage { current ->
+        if (enabled == externalStorage.value) return@migrateStorage current
+        try {
+            val next = if (enabled) {
+                val stored = externalDatabase.readOrCreate(current)
+                if (!prefs.edit().putBoolean(KEY_EXTERNAL_STORAGE, true).commit()) return@migrateStorage null
+                stored
+            } else {
+                val previous = prefs.getString(KEY_DOC, null)?.let(::decodeSyncDoc)
+                val restored = previous?.let { mergeSync(current, it) } ?: current
+                val saved = prefs.edit().putString(KEY_DOC, encodeSyncDoc(restored))
+                    .putBoolean(KEY_EXTERNAL_STORAGE, false).commit()
+                if (!saved) return@migrateStorage null
+                restored
+            }
+            externalStorage.value = enabled
+            next
+        } catch (error: Exception) {
+            null
+        }
+    }
 
     val pairingCode: String? get() = prefs.getString(KEY_CODE, null)
 
@@ -214,24 +240,36 @@ class AndroidSyncManager(private val context: Context) {
         return migrated
     }
 
+    private fun loadActiveDoc(): SyncDoc {
+        if (!externalStorage.value) return loadDoc()
+        return try {
+            externalDatabase.read()
+        } catch (error: Exception) {
+            throw ExternalDatabaseUnavailable(error)
+        }
+    }
+
     private fun keepCorrupt(saved: String) {
         runCatching { prefs.edit().putString(KEY_DOC_BROKEN, saved).commit() }
         report("Dados de sync corrompidos. O conteúdo antigo foi preservado.")
     }
 
     private fun persist(next: SyncDoc): Boolean = try {
-        prefs.edit().putString(KEY_DOC, encodeSyncDoc(next)).commit()
-    } catch (error: IOException) {
-        report("Falha ao gravar os dados de sync.")
-        false
-    } catch (error: JSONException) {
-        report("Falha ao codificar os dados de sync.")
+        if (externalStorage.value) {
+            externalDatabase.write(next)
+            true
+        } else {
+            prefs.edit().putString(KEY_DOC, encodeSyncDoc(next)).commit()
+        }
+    } catch (error: Exception) {
+        report(if (externalStorage.value) "Não foi possível gravar o banco externo." else "Falha ao gravar os dados de sync.")
         false
     }
 
     private companion object {
         const val KEY_DOC = "syncDoc"
         const val KEY_DOC_BROKEN = "syncDocBroken"
+        const val KEY_EXTERNAL_STORAGE = "externalStorage"
         const val KEY_DEVICE_ID = "syncDeviceId"
         const val KEY_ENABLED = "syncEnabled"
         const val KEY_CODE = "syncCode"

@@ -203,6 +203,20 @@ class SyncCoreTest {
     }
 
     @Test
+    fun deletingATagPreservesConcurrentItemEdits() {
+        val base = data(item("a"))
+        val next = data(item("a").copy(tagIds = emptySet()), lists = emptyList())
+        val remoteEdit = data(item("a").copy(purchased = true, note = "Comprado na feira"))
+        val local = editSync(migrateSync(base, "local"), base, next)
+        val remote = editSync(migrateSync(base, "remote"), base, remoteEdit)
+        val expected = data(remoteEdit.items.single().copy(tagIds = emptySet()), lists = emptyList())
+
+        assertEquals(expected, mergeSync(local, remote).shoppingData())
+        assertEquals(expected, mergeSync(remote, local).shoppingData())
+        assertEquals(expected, editSync(remote, base, next).shoppingData())
+    }
+
+    @Test
     fun exhaustedClockFailsBeforeOverflow() {
         val doc = SyncDoc("dev", Long.MAX_VALUE, emptyMap(), emptyMap())
         assertThrows(IllegalArgumentException::class.java) {
@@ -224,6 +238,23 @@ class SyncCoreTest {
         assertFalse(repo.edit(next, bad))
         assertEquals(2, repo.state.value.items.size)
         assertEquals(1, persisted)
+    }
+
+    @Test
+    fun storageMigrationPublishesOnlyAfterSuccessfulWrite() {
+        val original = migrateSync(data(item("a")), "local")
+        val incoming = migrateSync(data(item("b")), "external")
+        val repo = SyncRepository(original) { error("A migração grava no destino por conta própria") }
+        assertFalse(repo.migrateStorage { null })
+        assertEquals(original, repo.snapshot())
+        assertEquals(original.shoppingData(), repo.state.value)
+        val merged = mergeSync(original, incoming)
+        assertTrue(repo.migrateStorage { current ->
+            assertEquals(original, current)
+            merged
+        })
+        assertEquals(merged, repo.snapshot())
+        assertEquals(merged.shoppingData(), repo.state.value)
     }
 
     @Test

@@ -232,7 +232,7 @@ private fun SyncScreen(themeControls: @Composable () -> Unit = {}) {
     }
 
     SyncedShoppingApp(
-        themeControls = themeControls,
+        settingsControls = themeControls,
         data = current,
         onChange = { base, next -> submit(base, next) },
         syncControls = {

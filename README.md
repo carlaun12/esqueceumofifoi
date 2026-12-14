@@ -18,7 +18,7 @@ O APK de desenvolvimento compilado fica em `app/build/outputs/apk/debug/app-debu
 - Toque no item para editar tags, quantidade, unidade, preço, observação e link, ou excluí-lo.
 - Marque a caixa para mover para Comprados. Desmarque nessa aba para voltar a A comprar.
 - Um item pode ter nenhuma, uma ou várias tags. Use as tags e a busca para filtrar. O resumo considera a tag selecionada, independentemente da busca. Em **Tudo**, cada item conta uma vez.
-- O botão de lua/sol no cabeçalho alterna entre tema claro e escuro, no Android e no Linux. A escolha fica salva neste aparelho; antes da primeira escolha, o app segue o tema do sistema quando disponível.
+- Abra a engrenagem no canto superior direito para alternar o tema escuro, no Android e no Linux. A escolha fica salva no aparelho. Antes da primeira escolha, o app segue o tema do sistema quando disponível.
 - Preços são unitários, em reais, e aceitam vírgula decimal. Itens sem preço são identificados separadamente.
 
 ## Experimentar no Linux (AppImage)
@@ -95,7 +95,7 @@ A sincronização pertence à versão em desenvolvimento (`0.2.0-beta.1`) e aind
 
 ## Dados
 
-- Android: preferências privadas do app.
+- Android: preferências privadas do app por padrão. Em **Configurações**, ative **Usar banco no armazenamento externo** para usar o SQLite `esqueceumofofoi/database.db` na raiz do armazenamento compartilhado (por exemplo, `/storage/emulated/0/esqueceumofofoi/database.db`). O Android pede acesso ao armazenamento. Se o banco já existir, o app abre os dados do arquivo sem regravá-lo. Se o arquivo estiver ausente, o app cria o banco com as compras atuais. Ao desligar a opção, o app mescla os dados das compras nas preferências privadas e mantém o arquivo externo. A chave de pareamento fica nas preferências privadas.
 - Linux: diretório `$XDG_DATA_HOME/esqueceu-mo-fi-foi` ou `~/.local/share/esqueceu-mo-fi-foi`. A beta 0.2 usa `sync-state.json`; o legado `shopping.json` é preservado. O arquivo privado `host.json` contém o código de pareamento e não deve ser publicado.
 
 Na versão publicada (`0.1.0`) os dados são independentes entre Android e Linux, sem conta ou servidor. A sincronização LAN da seção acima é a versão em desenvolvimento. O link é armazenado como referência textual. Não há comparação de lojas.

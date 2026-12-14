@@ -9,10 +9,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -50,8 +53,9 @@ class MainActivity : ComponentActivity() {
         // mantém em sincronia sempre que o tema efetivo muda.
         applySystemBars(storedDarkTheme() ?: systemDarkTheme())
 
-        val loaded = runCatching { (application as EsqueceuApplication).syncManager }
+        fun openManager() = runCatching { (application as EsqueceuApplication).syncManager }
         setContent {
+            var loaded by remember { mutableStateOf(openManager()) }
             // null = usuário ainda não escolheu -> segue o tema do sistema.
             var stored: Boolean? by remember { mutableStateOf(storedDarkTheme()) }
             val darkTheme = stored ?: isSystemInDarkTheme()
@@ -77,15 +81,27 @@ class MainActivity : ComponentActivity() {
                             data = state,
                             onChange = { base, next -> manager.repository.edit(base, next) },
                             syncControls = { SyncControls(manager) },
-                            themeControls = { ThemeToggle(darkTheme = darkTheme, onToggle = toggleDarkTheme) },
+                            settingsControls = {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ThemeToggle(darkTheme = darkTheme, onToggle = toggleDarkTheme)
+                                    ExternalStorageSettings(manager)
+                                }
+                            },
                         )
                     },
-                    onFailure = {
+                    onFailure = { failure ->
                         Surface(color = MaterialTheme.colorScheme.background) {
-                            Text(
-                                "Não foi possível abrir suas listas. Os dados foram preservados. Feche e tente novamente.",
-                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 80.dp),
-                            )
+                            Column(Modifier.padding(horizontal = 24.dp, vertical = 80.dp)) {
+                                if (failure is ExternalDatabaseUnavailable) {
+                                    Text("Banco externo indisponível. Confira o acesso e o arquivo $EXTERNAL_DATABASE_PATH.")
+                                    val requestAccess = rememberExternalDatabaseAccessRequest { granted ->
+                                        if (granted) loaded = openManager()
+                                    }
+                                    TextButton(onClick = requestAccess) { Text("Verificar acesso") }
+                                } else {
+                                    Text("Não foi possível abrir suas listas. Os dados foram preservados. Feche e tente novamente.")
+                                }
+                            }
                         }
                     },
                 )

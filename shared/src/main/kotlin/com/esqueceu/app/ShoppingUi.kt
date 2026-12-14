@@ -5,6 +5,7 @@ package com.esqueceu.app
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -26,8 +28,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -114,13 +118,14 @@ fun ShoppingApp(initial: ShoppingData, persist: (ShoppingData) -> Boolean) {
 
 @Composable
 fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData) -> Boolean,
-    syncControls: @Composable () -> Unit = {}, themeControls: @Composable () -> Unit = {}) {
+    syncControls: @Composable () -> Unit = {}, settingsControls: @Composable () -> Unit = {}) {
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var purchased by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNewTag by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     fun update(next: ShoppingData): Boolean {
@@ -128,6 +133,16 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
         if (!saved) scope.launch { snackbar.showSnackbar("Não foi possível salvar. Tente novamente.") }
         return saved
     }
+    fun createTag(name: String): ShoppingList? {
+        val tag = ShoppingList(UUID.randomUUID().toString(), name)
+        return tag.takeIf { update(data.copy(lists = data.lists + tag)) }
+    }
+    fun removeTag(id: String): Boolean = update(data.copy(
+        lists = data.lists.filterNot { it.id == id },
+        items = data.items.map { item ->
+            if (id in item.tagIds) item.copy(tagIds = item.tagIds - id) else item
+        },
+    ))
     LaunchedEffect(data.lists) {
         if (selectedTag != null && data.lists.none { it.id == selectedTag }) selectedTag = null
     }
@@ -184,9 +199,12 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                         Text(APP_NAME, fontSize = 20.sp, lineHeight = 24.sp,
                             fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp,
                             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, modifier = Modifier.weight(1f))
-                        themeControls()
                         IconButton(onClick = { showNewTag = true }) {
                             Glyph("lists", modifier = Modifier.semantics { contentDescription = "Criar tag" })
+                        }
+                        IconButton(onClick = { showSettings = true },
+                            modifier = Modifier.semantics { contentDescription = "Configurações" }) {
+                            Glyph("settings")
                         }
                     }
                     Column(Modifier.padding(horizontal = 22.dp)) {
@@ -207,7 +225,8 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TagChip("Tudo", selectedTag == null) { selectedTag = null }
-                        data.lists.forEach { tag -> TagChip(tag.name, selectedTag == tag.id) { selectedTag = tag.id } }
+                        TagPickerChips(data.lists, isSelected = { it == selectedTag },
+                            onSelect = { selectedTag = it }, onDelete = ::removeTag)
                         Surface(onClick = { showNewTag = true }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerLowest,
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                             Box(Modifier.size(42.dp).semantics { contentDescription = "Nova tag" }, contentAlignment = Alignment.Center) { Glyph("plus") }
@@ -252,6 +271,7 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
     if (showEditor) {
         val editing = data.items.firstOrNull { it.id == editingId }
         ItemEditor(editing, data.lists, tagFilter, onDismiss = { showEditor = false },
+            onCreateTag = ::createTag, onDeleteTag = ::removeTag,
             onSave = { item ->
                 val editingExisting = editingId != null
                 val stillThere = data.items.any { it.id == item.id }
@@ -268,12 +288,17 @@ fun SyncedShoppingApp(data: ShoppingData, onChange: (ShoppingData, ShoppingData)
             })
     }
     if (showNewTag) NewTagDialog(data.lists, onDismiss = { showNewTag = false }, onSave = { name ->
-        val tag = ShoppingList(UUID.randomUUID().toString(), name)
-        if (update(data.copy(lists = data.lists + tag))) {
+        createTag(name)?.let { tag ->
             selectedTag = tag.id
             showNewTag = false
         }
     })
+    if (showSettings) AlertDialog(
+        onDismissRequest = { showSettings = false },
+        title = { Text("Configurações", fontFamily = FontFamily.Serif) },
+        text = settingsControls,
+        confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Fechar") } },
+    )
 }
 
 @Composable
@@ -296,13 +321,52 @@ private fun BudgetCard(items: List<ShoppingItem>) {
 }
 
 @Composable
-private fun TagChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
+private fun TagPickerChips(tags: List<ShoppingList>, isSelected: (String) -> Boolean,
+    onSelect: (String) -> Unit, onDelete: (String) -> Boolean) {
+    var tagToDelete by remember { mutableStateOf<String?>(null) }
+    tags.forEach { tag ->
+        key(tag.id) {
+            val deleting = tagToDelete == tag.id
+            TagChip(tag.name, isSelected(tag.id), deleting,
+                onLongClick = { tagToDelete = if (deleting) null else tag.id },
+                onClick = {
+                    if (deleting) {
+                        if (onDelete(tag.id)) tagToDelete = null
+                    } else {
+                        tagToDelete = null
+                        onSelect(tag.id)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TagChip(label: String, isSelected: Boolean, deleting: Boolean = false,
+    onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = if (isSelected) scheme.onSurface else scheme.surfaceContainerLowest,
-        modifier = Modifier.semantics { selected = isSelected },
-        border = if (isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outline)) {
-        Text(label, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), fontSize = 13.sp,
-            fontWeight = FontWeight.Medium, color = if (isSelected) scheme.background else scheme.onSurfaceVariant)
+    val shape = RoundedCornerShape(14.dp)
+    val background = when {
+        deleting -> scheme.error
+        isSelected -> scheme.onSurface
+        else -> scheme.surfaceContainerLowest
+    }
+    val foreground = when {
+        deleting -> scheme.onError
+        isSelected -> scheme.background
+        else -> scheme.onSurfaceVariant
+    }
+    Surface(shape = shape, color = background, contentColor = foreground,
+        modifier = Modifier.clip(shape)
+            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick,
+                onLongClickLabel = if (deleting) "Cancelar exclusão" else "Mostrar opção de excluir tag")
+            .semantics {
+                if (deleting) contentDescription = "Excluir $label" else selected = isSelected
+            },
+        border = if (deleting || isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, scheme.outline)) {
+        Text(if (deleting) "Excluir" else label, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -344,6 +408,7 @@ private fun ItemCard(item: ShoppingItem, tagNames: String, onToggle: () -> Unit,
 
 @Composable
 private fun ItemEditor(item: ShoppingItem?, tags: List<ShoppingList>, selected: String?, onDismiss: () -> Unit,
+    onCreateTag: (String) -> ShoppingList?, onDeleteTag: (String) -> Boolean,
     onSave: (ShoppingItem) -> Unit, onDelete: () -> Unit) {
     var name by rememberSaveable(item?.id) { mutableStateOf(item?.name ?: "") }
     var tagIds by rememberSaveable(item?.id) { mutableStateOf(ArrayList(item?.tagIds ?: listOfNotNull(selected))) }
@@ -353,6 +418,7 @@ private fun ItemEditor(item: ShoppingItem?, tags: List<ShoppingList>, selected: 
     var note by rememberSaveable(item?.id) { mutableStateOf(item?.note ?: "") }
     var link by rememberSaveable(item?.id) { mutableStateOf(item?.link ?: "") }
     var attempted by rememberSaveable { mutableStateOf(false) }
+    var showNewTag by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val validQuantity = parseQuantity(quantity)
     val validPrice = if (price.isBlank()) null else parsePrice(price)
@@ -360,9 +426,20 @@ private fun ItemEditor(item: ShoppingItem?, tags: List<ShoppingList>, selected: 
     val quantityError = attempted && validQuantity == null
     val priceError = attempted && price.isNotBlank() && validPrice == null
     val scheme = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = scheme.background,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = scheme.background,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetGesturesEnabled = false,
+        dragHandle = null,
+    ) {
+        Box(Modifier.fillMaxWidth().padding(end = 12.dp), contentAlignment = Alignment.CenterEnd) {
+            IconButton(onClick = onDismiss, modifier = Modifier.semantics { contentDescription = "Fechar formulário" }) {
+                Glyph("close")
+            }
+        }
+        // The sheet already handles the keyboard insets around the scrollable form.
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(if (item == null) "O que você quer comprar?" else "Os detalhes fazem diferença.",
                 fontFamily = FontFamily.Serif, fontSize = 27.sp, color = scheme.onSurface)
@@ -370,17 +447,29 @@ private fun ItemEditor(item: ShoppingItem?, tags: List<ShoppingList>, selected: 
             OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, label = { Text("Nome do item") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true, isError = nameError,
                 supportingText = if (nameError) ({ Text("Dê um nome ao item.") }) else null, shape = RoundedCornerShape(14.dp))
-            if (tags.isNotEmpty()) {
-                Text("tags?", color = scheme.onSurfaceVariant, fontSize = 13.sp)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    tags.forEach { tag ->
-                        val checked = tag.id in tagIds
-                        TagChip(tag.name, checked) {
+            Text("tags?", color = scheme.onSurfaceVariant, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (tags.isNotEmpty()) {
+                    Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TagPickerChips(tags, isSelected = { it in tagIds }, onSelect = { id ->
                             tagIds = ArrayList(tagIds).apply {
-                                if (checked) remove(tag.id) else add(tag.id)
+                                if (id in this) remove(id) else add(id)
                             }
-                        }
+                        }, onDelete = { id ->
+                            onDeleteTag(id).also { deleted ->
+                                if (deleted) tagIds = ArrayList(tagIds - id)
+                            }
+                        })
                     }
+                }
+                OutlinedIconButton(
+                    onClick = { showNewTag = true },
+                    modifier = Modifier.size(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Glyph("plus", modifier = Modifier.semantics { contentDescription = "Adicionar tag" })
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -415,6 +504,12 @@ private fun ItemEditor(item: ShoppingItem?, tags: List<ShoppingList>, selected: 
             }
         }
     }
+    if (showNewTag) NewTagDialog(tags, onDismiss = { showNewTag = false }, onSave = { tagName ->
+        onCreateTag(tagName)?.let { tag ->
+            tagIds = ArrayList(tagIds + tag.id)
+            showNewTag = false
+        }
+    })
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
         title = { Text("Excluir ${item?.name}?") }, text = { Text("O item será removido das suas compras.") },
         confirmButton = { TextButton(onClick = onDelete) { Text("Excluir") } },
@@ -450,6 +545,15 @@ private fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color = Co
                 "search" -> { drawCircle(ink, 6.5f, Offset(10f, 10f), style = stroke); line(15f, 15f, 21f, 21f) }
                 "check" -> { line(5f, 12f, 10f, 17f); line(10f, 17f, 20f, 6f) }
                 "arrow" -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
+                "settings" -> {
+                    drawCircle(ink, radius = 7f, center = Offset(12f, 12f), style = stroke)
+                    drawCircle(ink, radius = 2.7f, center = Offset(12f, 12f), style = stroke)
+                    repeat(8) { index ->
+                        rotate(index * 45f, pivot = Offset(12f, 12f)) {
+                            drawLine(ink, Offset(12f, 2.4f), Offset(12f, 5f), strokeWidth = 3.2f)
+                        }
+                    }
+                }
                 "lists" -> { drawRoundRect(ink, Offset(4f, 3f), Size(16f, 18f), CornerRadius(3f), style = stroke); line(8f, 8f, 16f, 8f); line(8f, 12f, 16f, 12f); line(8f, 16f, 13f, 16f) }
                 "bag" -> {
                     drawRoundRect(ink, Offset(4f, 7f), Size(16f, 14f), CornerRadius(2f), style = stroke)

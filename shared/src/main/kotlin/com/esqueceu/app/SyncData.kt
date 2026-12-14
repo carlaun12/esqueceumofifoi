@@ -161,6 +161,7 @@ fun editSync(current: SyncDoc, base: ShoppingData, next: ShoppingData): SyncDoc 
     require(current.clock < Long.MAX_VALUE) { "clock exaurido" }
     val bl = base.lists.associateBy { it.id }
     val nl = next.lists.associateBy { it.id }
+    val removedTags = bl.keys - nl.keys
     val bi = base.items.associateBy { it.id }
     val ni = next.items.associateBy { it.id }
     val touched = (bl.keys + nl.keys).any { bl[it] != nl[it] } || (bi.keys + ni.keys).any { bi[it] != ni[it] }
@@ -179,8 +180,12 @@ fun editSync(current: SyncDoc, base: ShoppingData, next: ShoppingData): SyncDoc 
     (bi.keys + ni.keys).forEach { id ->
         val before = bi[id]
         val after = ni[id]
+        // A tag tombstone already removes its associations from the projected shopping data.
+        // Avoid stamping the item when deleting the tag is the only change to that item.
+        val beforeWithoutDeletedTags = if (removedTags.isEmpty()) before else
+            before?.let { it.copy(tagIds = it.tagIds - removedTags) }
         when {
-            after != null && after != before -> items[id] = SyncedItem(after, stamp)
+            after != null && after != beforeWithoutDeletedTags -> items[id] = SyncedItem(after, stamp)
             after == null && before != null -> items[id] = SyncedItem(null, stamp)
         }
     }
