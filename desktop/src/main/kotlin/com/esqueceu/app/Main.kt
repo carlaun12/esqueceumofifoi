@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.awt.Dimension
@@ -124,11 +125,12 @@ private fun ApplicationScope.EsqueceuWindow() {
 
 private const val DESKTOP_DARK_THEME_KEY = "darkTheme"
 
-private data class SyncSnapshot(val config: DesktopSyncConfig, val data: ShoppingData, val lastSync: Long)
+internal data class SyncSnapshot(val config: DesktopSyncConfig, val data: ShoppingData, val lastSync: Long)
 
 private fun peerOf(config: DesktopSyncConfig) = SyncPeer(config.hostId, "127.0.0.1", config.port)
 
-private suspend fun fetchState(): SyncSnapshot {
+/** Usado pelo autostart do host: um snapshot lido significa que o host responde. */
+internal suspend fun fetchState(): SyncSnapshot {
     val config = readDesktopSyncConfig()
     val response = SyncWire.request(peerOf(config), config.code, JSONObject().put("op", "state"))
     val doc = decodeSyncDoc(response.getJSONObject("doc").toString())
@@ -143,10 +145,42 @@ private fun formatCode(raw: String): String {
     return clean.chunked(4).joinToString("-")
 }
 
+/**
+ * Estado do auto-início do host: [STARTING] mostra "Iniciando o serviço local...",
+ * [FAILED] mostra o motivo da falha no SetupScreen.
+ */
+internal enum class HostStartup { IDLE, STARTING, FAILED }
+
+/** Prazo (em ms) para o host subir antes de trocar a mensagem; 0 = sem auto-início. */
+internal fun startupState(started: Boolean, deadline: Long, now: Long): HostStartup = when {
+    !started -> HostStartup.IDLE
+    now < deadline -> HostStartup.STARTING
+    else -> HostStartup.FAILED
+}
+
+/** Mensagem da tela de setup: erro da última ação, falha do auto-início ou o status corrente. */
+internal fun setupMessage(error: String?, startupFailure: String?, status: String): String = when {
+    error != null -> error
+    startupFailure != null -> startupFailure
+    else -> status
+}
+
+/** Mensagem da barra de status enquanto o host ainda não responde. */
+internal fun unavailableMessage(startup: HostStartup): String = when (startup) {
+    HostStartup.IDLE -> "Serviço local indisponível"
+    HostStartup.STARTING -> "Iniciando o serviço local..."
+    HostStartup.FAILED -> "Serviço local indisponível"
+}
+
 @Composable
 private fun SyncScreen(themeControls: @Composable () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val lock = remember { Mutex() }
+    // Auto-início do host local: probe antes de qualquer spawn, no máximo um spawn por execução.
+    // fetchState é suspend: o probe real é injetado aqui (startIfAbsent roda em Dispatchers.IO).
+    val autostart = remember {
+        DesktopHostAutostart(probe = { runBlocking { runCatching { fetchState() }.isSuccess } })
+    }
     var data by remember { mutableStateOf<ShoppingData?>(null) }
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Conectando ao serviço local...") }
@@ -157,8 +191,23 @@ private fun SyncScreen(themeControls: @Composable () -> Unit = {}) {
     var installing by remember { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
     var revision by remember { mutableStateOf(0) }
+    var startup by remember { mutableStateOf(HostStartup.IDLE) }
+    var startupFailure by remember { mutableStateOf<String?>(null) }
+    var startupDeadline by remember { mutableStateOf(0L) }
 
     LaunchedEffect(Unit) {
+        // Primeira leitura: se o host não responde, tenta subir um processo destacado (uma única vez).
+        when (val attempt = runCatching { withContext(Dispatchers.IO) { autostart.startIfAbsent() } }.getOrNull()) {
+            HostStart.Started -> {
+                startup = HostStartup.STARTING
+                startupDeadline = System.currentTimeMillis() + HOST_START_TIMEOUT_MS
+            }
+            is HostStart.Failed -> {
+                startup = HostStartup.FAILED
+                startupFailure = attempt.message
+            }
+            else -> Unit // host já responde: nenhum processo novo
+        }
         while (true) {
             delay(1000)
             if (!saving) {
@@ -171,8 +220,12 @@ private fun SyncScreen(themeControls: @Composable () -> Unit = {}) {
                         data = snapshot.data
                         lastSync = snapshot.lastSync
                         status = "Sincronizado"
+                        startup = HostStartup.IDLE
                     }.onFailure {
-                        status = "Serviço local indisponível"
+                        if (startup == HostStartup.STARTING) {
+                            startup = startupState(true, startupDeadline, System.currentTimeMillis())
+                        }
+                        status = unavailableMessage(startup)
                     }
                 }
             }
@@ -181,7 +234,7 @@ private fun SyncScreen(themeControls: @Composable () -> Unit = {}) {
 
     val current = data
     if (current == null) {
-        SetupScreen(installing, error ?: status) {
+        SetupScreen(installing, setupMessage(error, startupFailure, status)) {
             installing = true
             scope.launch {
                 runCatching { withContext(Dispatchers.IO) { installDesktopSyncService() } }
