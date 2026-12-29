@@ -9,6 +9,7 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
     sourceSets.main {
         kotlin.srcDir("../shared/src/main/kotlin")
+        resources.srcDir("../shared/src/main/resources")
     }
 }
 

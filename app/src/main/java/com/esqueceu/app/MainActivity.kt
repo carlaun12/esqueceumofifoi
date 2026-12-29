@@ -1,19 +1,16 @@
 package com.esqueceu.app
 
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,21 +37,17 @@ class MainActivity : ComponentActivity() {
         if (prefs.contains(KEY_DARK_THEME)) prefs.getBoolean(KEY_DARK_THEME, false) else null
     }.getOrNull()
 
-    private fun systemDarkTheme(): Boolean =
-        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Estado inicial das barras antes do primeiro frame; o SideEffect abaixo
         // mantém em sincronia sempre que o tema efetivo muda.
-        applySystemBars(storedDarkTheme() ?: systemDarkTheme())
+        applySystemBars(storedDarkTheme() ?: false)
 
         val loaded = runCatching { (application as EsqueceuApplication).syncManager }
         setContent {
-            // null = usuário ainda não escolheu -> segue o tema do sistema.
+            // null = usuário ainda não escolheu -> usa o tema claro.
             var stored: Boolean? by remember { mutableStateOf(storedDarkTheme()) }
-            val darkTheme = stored ?: isSystemInDarkTheme()
+            val darkTheme = stored ?: false
 
             val toggleDarkTheme: () -> Unit = {
                 val next = !darkTheme
@@ -68,16 +61,14 @@ class MainActivity : ComponentActivity() {
                 loaded.fold(
                     onSuccess = { manager ->
                         val state by manager.repository.state.collectAsState()
-                        // Ao abrir a Activity o app está em primeiro plano: retoma o
-                        // serviço de sincronização se ele já estava habilitado.
-                        LaunchedEffect(Unit) {
-                            if (manager.status.value.enabled) manager.startService()
-                        }
+                        // A sincronização é exclusivamente manual por sessão: abrir o app
+                        // nunca inicia serviço nem retoma uma sessão anterior.
                         SyncedShoppingApp(
                             data = state,
                             onChange = { base, next -> manager.repository.edit(base, next) },
                             syncControls = { SyncControls(manager) },
                             themeControls = { ThemeToggle(darkTheme = darkTheme, onToggle = toggleDarkTheme) },
+                            onThemeToggle = toggleDarkTheme,
                         )
                     },
                     onFailure = {

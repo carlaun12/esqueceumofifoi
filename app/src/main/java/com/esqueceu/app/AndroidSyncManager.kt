@@ -1,7 +1,6 @@
 package com.esqueceu.app
 
 import android.app.Application
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -23,24 +22,6 @@ class EsqueceuApplication : Application() {
     val syncManager: AndroidSyncManager by lazy { AndroidSyncManager(this) }
 }
 
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        val manager = try {
-            (context.applicationContext as EsqueceuApplication).syncManager
-        } catch (failure: Exception) {
-            return
-        }
-        if (!manager.status.value.enabled) return
-        try {
-            manager.startService()
-        } catch (failure: Exception) {
-            manager.report("Sync em segundo plano não iniciou.")
-        }
-    }
-}
-
 class AndroidSyncManager(private val context: Context) {
 
     private val appContext = context.applicationContext
@@ -57,60 +38,80 @@ class AndroidSyncManager(private val context: Context) {
 
     private var lastSyncRecordedAt: Long = lastSyncInMemory
 
+    // Sessão manual: código e vínculo existem só em memória e terminam ao desligar ou
+    // quando o processo/serviço termina. Nada disso é retomado em uma nova abertura.
+    @Volatile
+    private var sessionActive: Boolean = false
+
+    @Volatile
+    private var sessionCode: String? = null
+
+    @Volatile
+    private var sessionHostId: String? = null
+
     val status: StateFlow<AndroidSyncStatus> = state.asStateFlow()
 
     private val deviceId: String by lazy { stableDeviceId() }
 
     val repository: SyncRepository = SyncRepository(loadDoc()) { persist(it) }
 
-    val pairingCode: String? get() = prefs.getString(KEY_CODE, null)
+    val pairingCode: String? get() = if (sessionActive) sessionCode else null
 
-    val boundHostId: String? get() = prefs.getString(KEY_HOST_ID, null)
+    val boundHostId: String? get() = if (sessionActive) sessionHostId else null
 
-    init { publish() }
+    init {
+        // Remove apenas estado de sessão persistido por versões antigas. Compras,
+        // documento de sync e tema não são tocados.
+        runCatching {
+            prefs.edit().remove(KEY_ENABLED).remove(KEY_CODE).remove(KEY_HOST_ID).commit()
+        }
+        publish()
+    }
 
     @Synchronized
-    fun enable(code: String? = null): Boolean {
-        val current = prefs.getString(KEY_CODE, null)
+    fun enable(code: String?): Boolean {
+        if (code.isNullOrBlank()) {
+            report("Informe o código de pareamento do PC.")
+            return false
+        }
         val normalized = try {
-            code?.let { SyncWire.normalizeCode(it) }
+            SyncWire.normalizeCode(code)
         } catch (error: IllegalArgumentException) {
             report("Código inválido. Confira o código de pareamento.")
             return false
         }
-        val effective = normalized ?: current
-        if (effective == null) {
-            report("Informe o código de pareamento do outro aparelho.")
-            return false
-        }
-        val editor = prefs.edit().putBoolean(KEY_ENABLED, true).putString(KEY_CODE, effective)
-        if (normalized != null && normalized != current) editor.remove(KEY_HOST_ID)
-        if (!editor.commit()) {
-            report("Falha ao salvar a configuração de sync.")
-            return false
-        }
+        sessionCode = normalized
+        sessionHostId = null
+        sessionActive = true
+        message = "Aguardando o PC na rede local."
         publish()
         return true
     }
 
     @Synchronized
     fun disable(): Boolean {
-        val saved = prefs.edit().putBoolean(KEY_ENABLED, false).commit()
+        sessionActive = false
+        sessionCode = null
+        sessionHostId = null
+        message = "Sincronização desligada."
+        runCatching {
+            prefs.edit().remove(KEY_ENABLED).remove(KEY_CODE).remove(KEY_HOST_ID).commit()
+        }
         publish()
-        return saved
+        return true
     }
 
     @Synchronized
     fun acceptExchange(code: String, expectedHostId: String?, peerHostId: String, remote: SyncDoc): Boolean {
-        if (!prefs.getBoolean(KEY_ENABLED, false)) return false
-        val active = prefs.getString(KEY_CODE, null) ?: return false
+        if (!sessionActive) return false
+        val active = sessionCode ?: return false
         val sameCode = try {
             SyncWire.normalizeCode(active) == SyncWire.normalizeCode(code)
         } catch (error: IllegalArgumentException) {
             false
         }
         if (!sameCode) return false
-        if (prefs.getString(KEY_HOST_ID, null) != expectedHostId) return false
+        if (sessionHostId != expectedHostId) return false
         val peer = peerHostId.trim()
         if (peer.isEmpty()) return false
         if (expectedHostId != null && expectedHostId != peer) return false
@@ -127,33 +128,38 @@ class AndroidSyncManager(private val context: Context) {
 
     @Synchronized
     fun connected(hostId: String): Boolean {
+        if (!sessionActive || sessionCode == null) return false
         val id = hostId.trim()
         if (id.isEmpty()) return false
         val now = System.currentTimeMillis()
         lastSyncInMemory = now
-        val hostChanged = prefs.getString(KEY_HOST_ID, null) != id
+        val hostChanged = sessionHostId != id
         if (hostChanged || now - lastSyncRecordedAt >= SYNC_THROTTLE_MS) {
-            val editor = prefs.edit().putLong(KEY_LAST_SYNC, now)
-            if (hostChanged) editor.putString(KEY_HOST_ID, id)
-            if (!editor.commit()) {
+            if (!prefs.edit().putLong(KEY_LAST_SYNC, now).commit()) {
                 report("Falha ao salvar o vínculo de sync.")
-                publish()
                 return false
             }
             lastSyncRecordedAt = now
         }
+        if (hostChanged) sessionHostId = id
         message = "Sincronizado na rede local."
         publish()
         return true
     }
 
+    @Synchronized
     fun report(text: String) {
         message = text
         publish()
     }
 
     fun startService() {
+        if (!sessionActive || sessionCode.isNullOrBlank()) {
+            report("Informe o código de pareamento para sincronizar.")
+            return
+        }
         val intent = Intent(appContext, AndroidSyncService::class.java)
+            .setAction(AndroidSyncService.ACTION_START)
         try {
             appContext.startForegroundService(intent)
         } catch (error: Exception) {
@@ -172,8 +178,8 @@ class AndroidSyncManager(private val context: Context) {
 
     private fun publish() {
         state.value = AndroidSyncStatus(
-            enabled = prefs.getBoolean(KEY_ENABLED, false),
-            paired = !prefs.getString(KEY_HOST_ID, null).isNullOrEmpty(),
+            enabled = sessionActive && sessionCode != null,
+            paired = sessionActive && sessionHostId != null,
             message = message,
             lastSync = maxOf(prefs.getLong(KEY_LAST_SYNC, 0L), lastSyncInMemory),
         )

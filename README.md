@@ -43,31 +43,29 @@ chmod +x dist/Esqueceu-mo-fi-foi-x86_64.AppImage
 
 O build usa JDK 17: o script usa o `JAVA_HOME` do chamador ou `/usr/lib/jvm/java-17-openjdk`, se existir. O usuário final não precisa de JDK nem de `JAVA_HOME`, pois o runtime é embutido na distribuição.
 
-O `appimagetool` não é baixado nem instalado pelo script. Baixe o binário oficial em <https://github.com/AppImage/appimagetool/releases> e informe o caminho em `APPIMAGETOOL`. Opcionalmente defina `APPIMAGE_RUNTIME` com o runtime oficial baixado para incluir `--runtime-file`. O empacotamento inclui o launcher `bin/java` do JDK 17 dentro do runtime para executar o serviço sem depender do launcher gráfico. Nada é publicado ou enviado para fora da máquina.
+O `appimagetool` não é baixado nem instalado pelo script. Baixe o binário oficial em <https://github.com/AppImage/appimagetool/releases> e informe o caminho em `APPIMAGETOOL`. Opcionalmente defina `APPIMAGE_RUNTIME` com o runtime oficial baixado para incluir `--runtime-file`. O empacotamento inclui o launcher `bin/java` do JDK 17 dentro do runtime para opções de linha de comando sem interface, como `--help`. Nada é publicado ou enviado para fora da máquina.
 
 O AppImage ainda depende das bibliotecas básicas do sistema gráfico (X11 e afins); não há promessa de funcionar em todas as distros. O empacotamento foi executado e gerou `dist/Esqueceu-mo-fi-foi-x86_64.AppImage` (aproximadamente 81 MiB), que foi executado em Arch Linux x86_64 com Hyprland, com a interface visual confirmada. O `/proc` mostrou a `libjvm.so` carregada de `/tmp/.mount_.../usr/lib/runtime/lib/server/libjvm.so`, mesmo com `JAVA_HOME` apontando para um caminho inexistente, confirmando o runtime embutido. Na validação original da beta 0.1.0, os 6 testes desktop passaram (5 de persistência e 1 de UI ao adicionar item). Esses resultados foram verificados nesse ambiente; outras distros não foram testadas.
 
-## Sincronização LAN (versão em desenvolvimento)
+## Sincronização LAN manual por sessão (versão em desenvolvimento)
 
-A sincronização liga o Android e o Linux na mesma rede local, sem conta, sem servidor externo e sem internet. O serviço Linux é o ponto de encontro e precisa estar ligado para trocar alterações com o Android. O código do PC é colado uma única vez; depois a descoberta é automática e não exige IP fixo. A troca acontece direto entre os aparelhos, então funciona com a internet desligada.
+A sincronização liga o Android e o Linux na mesma rede local, sem conta, sem servidor externo e sem internet. Nada sobe automaticamente: o PC abre e edita as listas offline e só começa a ouvir a rede quando você toca em `Sincronizar`. O código de pareamento é novo a cada sessão, mostrado apenas no PC, e precisa ser digitado no Android a cada sessão; a troca é autenticada pelo código antes de mesclar dados. A troca acontece direto entre os aparelhos, então funciona com a internet desligada.
 
 ### PC
 
-```bash
-./dist/Esqueceu-mo-fi-foi-x86_64.AppImage --install-sync-service   # na raiz do projeto
-./Esqueceu-mo-fi-foi-x86_64.AppImage --install-sync-service        # após baixar o AppImage
-systemctl --user status esqueceu-sync.service
-systemctl --user restart esqueceu-sync.service
-systemctl --user disable --now esqueceu-sync.service
-```
+Abra o app normalmente. As listas são editadas e gravadas offline em `sync-state.json` pelo mesmo repository local usado pelo host em processo. Ao abrir, o app não inicia serviço, rede nem descoberta mDNS.
 
-O serviço sobe no login do usuário, sem abrir janela. Sem login não há sincronização: `loginctl enable-linger $USER` é opcional e manual, e não foi executado aqui.
+- Toque em `Sincronizar` para gerar um código novo de sessão, abrir a escuta na rede local e mostrar o código.
+- Toque em `Desligar` (na barra ou no diálogo) para fechar a escuta e invalidar o código. As listas continuam editáveis offline.
+- Fechar o app também encerra a sessão e libera o lock do diretório.
+
+Não há instalação de serviço systemd, auto-início, reinício automático nem argumento `--install-sync-service`.
 
 ### Android
 
-Abra o app e toque em `Vincular PC` no cabeçalho para colar o código do PC. O app passa a manter um serviço de primeiro plano com notificação do tipo `connectedDevice` e retoma a sincronização após reiniciar o aparelho. No Android 13 ou superior a permissão de notificação é pedida quando você ativa a sincronização; negar não derruba o serviço, que pode continuar em primeiro plano.
+Abra o app e toque em `Vincular PC` no cabeçalho para digitar o código da sessão mostrada no PC. O app só inicia o serviço de primeiro plano depois desse clique e de um código válido; o código e o vínculo ficam apenas em memória e não são retomados ao reabrir o app, por preferência, por boot ou por serviço sticky. No Android 13 ou superior a permissão de notificação é pedida depois do código válido; negar não derruba o serviço, que pode continuar em primeiro plano durante a sessão.
 
-Fechar a interface Android mantém o serviço de sincronização com notificação. Após usar Forçar parada nas configurações do Android, é necessário abrir o app novamente para retomar.
+A sessão ativa mostra uma notificação com a ação `Desligar`. Desligar encerra o serviço, descarta o código e mantém as compras. Fechar a interface Android mantém a sessão ativa enquanto o serviço estiver ligado; após encerrar a sessão (ou Forçar parada), é necessário abrir o app e digitar um código novo.
 
 ### Merge e conflitos
 
@@ -76,27 +74,27 @@ Fechar a interface Android mantém o serviço de sincronização com notificaç�
 - Conflito no mesmo item resolve por last-write-wins com contador lógico e `deviceId`.
 - Tombstones impedem que um snapshot antigo ressuscite um item apagado.
 - Os dados originais são migrados com backup intacto: `shopping.json` no PC e a chave de preferências no Android. Os arquivos canônicos passam a ser `sync-state.json` no PC e o documento de sincronização no Android.
-- Pausar mantém as compras e o código; vincular um código novo não limpa as compras.
+- Desligar mantém as compras e as listas continuam disponíveis offline; vincular um código novo não limpa as compras.
 
 ### Rede
 
-Somente IPv4 privada da LAN é suportada; IPv6 (link-local e ULA) não foi validado. O autodiscovery usa multicast mDNS em UDP 5353. O serviço escolhe uma porta TCP no primeiro início e tenta reutilizá-la nos próximos; se ela estiver ocupada, escolhe outra e atualiza o anúncio. Se o router bloquear multicast, libere essas portas no firewall do router; o app não altera firewall.
+Somente IPv4 privada da LAN é suportada; IPv6 (link-local e ULA) não foi validado. Enquanto a sessão manual está ligada, o anúncio usa multicast mDNS em UDP 5353. O host escolhe uma porta TCP no primeiro início e tenta reutilizá-la nas sessões seguintes; se ela estiver ocupada, escolhe outra e atualiza o anúncio. Se o router bloquear multicast, libere essas portas no firewall do router; o app não altera firewall. A troca usa envelopes AES-GCM autenticados pelo código da sessão; o código não é gravado em `host.json`.
 
-### Por que serviço com notificação
+### Por que serviço com notificação no Android
 
 - [Uso de NSD no Android](https://developer.android.com/develop/connectivity/wifi/use-nsd)
 - [Tipos de serviço em primeiro plano](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)
 
-O serviço de primeiro plano do tipo `connectedDevice` mantém a sincronização independente da interface e exibe uma notificação com a ação Pausar. Enquanto estiver ligado, mantém um bloqueio parcial de CPU para continuar com a tela apagada; isso aumenta o consumo de bateria. Pausar ou encerrar o serviço libera esse bloqueio. Isso não garante troca imediata durante suspensão profunda: o [modo Doze do Android](https://developer.android.com/training/monitoring-device-state/doze-standby) pode suspender rede e CPU. Não foram alteradas as configurações de bateria do Samsung. Se o PC ficar indisponível, o Android tenta renovar a descoberta a cada 30 segundos sem uma troca bem-sucedida; a recuperação pode levar alguns ciclos.
+O serviço de primeiro plano do tipo `connectedDevice` mantém a sessão manual ativa durante a troca e exibe uma notificação com a ação Desligar. Enquanto estiver ligado, mantém um bloqueio parcial de CPU para continuar com a tela apagada; isso aumenta o consumo de bateria. Desligar ou encerrar o serviço libera esse bloqueio. O serviço retorna `START_NOT_STICKY`, não há `BootReceiver` e não há retomada sem novo clique e código. Isso não garante troca imediata durante suspensão profunda: o [modo Doze do Android](https://developer.android.com/training/monitoring-device-state/doze-standby) pode suspender rede e CPU. Se o PC ficar indisponível na mesma sessão, o Android tenta renovar a descoberta a cada 30 segundos sem uma troca bem-sucedida; a recuperação pode levar alguns ciclos.
 
 ### Estado desta seção
 
-A sincronização pertence à versão em desenvolvimento (`0.2.0-beta.1`) e ainda não tem release publicada. A seção "Baixar beta" continua apontando para `v0.1.0-beta.1`, que não sincroniza. Validação local: 48 testes desktop e 5 testes unitários Android passaram; o Lint Android terminou sem erros (10 avisos). O APK foi atualizado no Samsung Galaxy A54, Android 16/API 36, preservando os dados existentes. Foram verificadas descoberta NSD, pareamento, edição PC → Android com a interface fechada, edição offline no Android e convergência após reconectar. Na validação final com interface e tela Android apagadas, a alteração do PC chegou em 8,7 segundos após reiniciar o serviço Linux. A parada do serviço terminou sem falha. Excluir os itens de teste e reenviar um snapshot antigo não ressuscitou itens; os dados originais dos dois aparelhos foram conferidos após a limpeza. Pausar e Retomar na interface Android foram testados, incluindo liberação e nova aquisição do bloqueio parcial de CPU. O AppImage foi executado como serviço sem janela, com JVM embutida, requisições criptografadas, arquivos privados e persistência após reinício. Reinício completo do telefone e operação prolongada em Doze não foram testados.
+A sincronização pertence à versão em desenvolvimento (`0.2.0-beta.1`) e ainda não tem release publicada. A seção "Baixar beta" continua apontando para `v0.1.0-beta.1`, que não sincroniza. Nesta versão o fluxo é exclusivamente manual por sessão; o pareamento em aparelho Android físico continua pendente. Validação local com JDK 17: 55 testes desktop e 5 testes Android passaram; o APK debug e o AppImage foram recompilados; a janela Linux abriu sem escuta de rede. O Lint Android terminou com 0 erros e 14 avisos usando Build Tools 36.0.0 temporário. Nada acessou dados reais nem instalou serviços.
 
 ## Dados
 
-- Android: preferências privadas do app.
-- Linux: diretório `$XDG_DATA_HOME/esqueceu-mo-fi-foi` ou `~/.local/share/esqueceu-mo-fi-foi`. A beta 0.2 usa `sync-state.json`; o legado `shopping.json` é preservado. O arquivo privado `host.json` contém o código de pareamento e não deve ser publicado.
+- Android: preferências privadas do app. Os dados de compras e o documento de sincronização são preservados; códigos de sessão antigos são descartados.
+- Linux: diretório `$XDG_DATA_HOME/esqueceu-mo-fi-foi` ou `~/.local/share/esqueceu-mo-fi-foi`. A beta 0.2 usa `sync-state.json`; o legado `shopping.json` é preservado como backup. O arquivo privado `host.json` guarda a identidade local e a porta para reutilização, sem código de pareamento.
 
 Na versão publicada (`0.1.0`) os dados são independentes entre Android e Linux, sem conta ou servidor. A sincronização LAN da seção acima é a versão em desenvolvimento. O link é armazenado como referência textual. Não há comparação de lojas.
 
@@ -122,7 +120,7 @@ A prévia Compose `ShoppingPreview` em `ShoppingPreview.kt` permite visualizar a
 - `Shopping.kt`: itens, listas, validação e valores monetários em centavos.
 - `ShoppingStore.kt`: persistência local em JSON; dados inválidos são preservados e geram aviso na abertura.
 - `ShoppingUi.kt`: tela principal, filtros e formulários.
-- `AndroidSyncUi.kt`: controles de sincronização LAN no Android (status, vincular, pausar e retomar).
+- `AndroidSyncUi.kt`: controles de sincronização LAN manual no Android (status, vincular código da sessão e desligar).
 - `ShoppingTest.kt`: limites de entrada, arredondamento e totais.
 - `:desktop`: módulo Compose for Desktop com `DesktopShoppingStore` e testes em `desktop/src/test/kotlin/com/esqueceu/app`.
 - `packaging/linux`: `AppRun`, entrada `esqueceu.desktop` e ícone `esqueceu.svg`.

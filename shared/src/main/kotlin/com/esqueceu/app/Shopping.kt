@@ -8,7 +8,7 @@ import java.util.UUID
 
 const val APP_NAME = "Esqueceu mo fi foi?"
 
-data class ShoppingList(val id: String, val name: String)
+data class ShoppingList(val id: String, val name: String, val iconId: String? = null)
 
 data class ShoppingItem(
     val id: String = UUID.randomUUID().toString(),
@@ -20,6 +20,7 @@ data class ShoppingItem(
     val note: String = "",
     val link: String = "",
     val purchased: Boolean = false,
+    val iconId: String? = null,
 ) {
     val totalCents: Long?
         get() = priceCents?.let {
@@ -41,6 +42,8 @@ fun parsePrice(text: String): Long? = text.trim().replace(',', '.')
 
 fun money(cents: Long): String = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("pt-BR"))
     .format(BigDecimal.valueOf(cents, 2))
+    .replace('\u00A0', ' ')
+    .replace('\u202F', ' ')
 
 fun quantityLabel(item: ShoppingItem): String = item.quantity.stripTrailingZeros().toPlainString()
     .replace('.', ',') + if (item.unit.isBlank()) "" else " ${item.unit}"

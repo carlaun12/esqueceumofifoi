@@ -30,8 +30,11 @@ const val SYNC_MAX_PRICE = 100_000_000L
 internal fun syncValidId(id: String): Boolean =
     id.isNotBlank() && id.length <= SYNC_MAX_ID && id.none { it.isWhitespace() }
 
+internal fun syncValidIconId(iconId: String?): Boolean = IconCatalog.isValidIconId(iconId)
+
 internal fun syncValidList(list: ShoppingList): Boolean =
-    syncValidId(list.id) && list.name.isNotBlank() && list.name.length <= SYNC_MAX_LIST_NAME
+    syncValidId(list.id) && list.name.isNotBlank() && list.name.length <= SYNC_MAX_LIST_NAME &&
+        syncValidIconId(list.iconId)
 
 internal fun syncValidItem(item: ShoppingItem): Boolean =
     syncValidId(item.id) && syncValidId(item.listId) &&
@@ -40,7 +43,8 @@ internal fun syncValidItem(item: ShoppingItem): Boolean =
         item.link.length <= SYNC_MAX_LINK &&
         item.quantity > BigDecimal.ZERO && item.quantity <= BigDecimal("10000") &&
         item.quantity.stripTrailingZeros().scale() <= 3 &&
-        (item.priceCents == null || item.priceCents in 0..SYNC_MAX_PRICE)
+        (item.priceCents == null || item.priceCents in 0..SYNC_MAX_PRICE) &&
+        syncValidIconId(item.iconId)
 
 fun validateSyncDoc(doc: SyncDoc) {
     require(syncValidId(doc.deviceId)) { "deviceId inválido" }
@@ -182,18 +186,18 @@ fun editSync(current: SyncDoc, base: ShoppingData, next: ShoppingData): SyncDoc 
     return updated
 }
 
-private fun itemJson(item: ShoppingItem) = JSONObject()
+private fun itemJson(item: ShoppingItem) = putIconId(JSONObject()
     .put("id", item.id).put("listId", item.listId).put("name", item.name)
     .put("quantity", item.quantity.toPlainString()).put("unit", item.unit)
     .put("priceCents", item.priceCents ?: JSONObject.NULL).put("note", item.note)
-    .put("link", item.link).put("purchased", item.purchased)
+    .put("link", item.link).put("purchased", item.purchased), item.iconId)
 
 fun encodeSyncDoc(doc: SyncDoc): String {
     val root = JSONObject().put("version", 2).put("deviceId", doc.deviceId).put("clock", doc.clock)
     root.put("lists", JSONArray().apply {
         doc.lists.toSortedMap().forEach { (id, rec) ->
             put(JSONObject().put("id", id).put("counter", rec.stamp.counter).put("deviceId", rec.stamp.deviceId)
-                .put("value", rec.value?.let { JSONObject().put("id", it.id).put("name", it.name) } ?: JSONObject.NULL))
+                .put("value", rec.value?.let { putIconId(JSONObject().put("id", it.id).put("name", it.name), it.iconId) } ?: JSONObject.NULL))
         }
     })
     root.put("items", JSONArray().apply {
@@ -227,7 +231,7 @@ fun decodeSyncDoc(saved: String): SyncDoc {
         require(syncValidId(id) && !lists.containsKey(id)) { "id de lista inválido" }
         val stamp = stampOf(obj, clock)
         val value = if (obj.isNull("value")) null else obj.getJSONObject("value").let {
-            ShoppingList(it.getString("id"), it.getString("name"))
+            ShoppingList(it.getString("id"), it.getString("name"), readIconId(it))
         }
         value?.let { require(it.id == id) { "chave divergente de lista" } }
         lists[id] = SyncedList(value, stamp)
@@ -246,6 +250,7 @@ fun decodeSyncDoc(saved: String): SyncDoc {
                 unit = o.getString("unit"),
                 priceCents = if (o.isNull("priceCents")) null else o.getLong("priceCents"),
                 note = o.getString("note"), link = o.getString("link"), purchased = o.getBoolean("purchased"),
+                iconId = readIconId(o),
             )
         }
         value?.let { require(it.id == id) { "chave divergente de item" } }

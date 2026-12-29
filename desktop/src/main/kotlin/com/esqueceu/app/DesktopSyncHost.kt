@@ -36,16 +36,23 @@ fun readDesktopSyncConfig(directory: Path = defaultDataFile().parent!!): Desktop
     if (Files.notExists(file)) throw IOException("host.json ausente em $directory")
     val root = JSONObject(Files.readString(file, StandardCharsets.UTF_8))
     val hostId = root.optString("hostId")
-    val code = root.optString("code")
-    if (hostId.isBlank() || code.isBlank()) throw IOException("host.json incompleto em $directory")
-    return DesktopSyncConfig(hostId, code, root.optInt("port", 0))
+    if (hostId.isBlank()) throw IOException("host.json incompleto em $directory")
+    // Códigos de pareamento são de sessão e não são persistidos; ler o campo opcional
+    // mantém compatibilidade com host.json de versões anteriores sem reutilizá-lo.
+    return DesktopSyncConfig(hostId, root.optString("code"), root.optInt("port", 0))
 }
 
+/**
+ * Dono do estado local (sync-state.json), do lock do diretório e do host de rede em
+ * processo. A construção já abre o repository para edição offline, sem iniciar HTTP,
+ * mDNS ou qualquer serviço. A escuta só começa em [start] e é encerrada por [stopSession].
+ */
 class DesktopSyncHost(
     dataDirectory: Path = defaultDataFile().parent!!,
     private val port: Int = 0,
     private val advertise: Boolean = true,
     private val bindAddress: InetAddress = InetAddress.getByName("0.0.0.0"),
+    private val newSessionCode: () -> String = { SyncWire.newCode() },
 ) : AutoCloseable {
 
     private val directory: Path = dataDirectory.toAbsolutePath()
@@ -65,8 +72,13 @@ class DesktopSyncHost(
     private val lastSync = AtomicLong(0L)
 
     val repository: SyncRepository
+
+    @Volatile
     var config: DesktopSyncConfig
         private set
+
+    val sessionActive: Boolean
+        get() = synchronized(lifecycle) { !closed && server != null && config.code.isNotBlank() }
 
     init {
         Files.createDirectories(directory)
@@ -85,7 +97,11 @@ class DesktopSyncHost(
             throw failure
         }
         repository = SyncRepository(document) { persistState(it) }
-        config = DesktopSyncConfig(document.deviceId, stored.code, if (port != 0) port else stored.port)
+        config = DesktopSyncConfig(
+            hostId = stored.hostId.ifBlank { document.deviceId },
+            code = "",
+            port = if (port != 0) port else stored.port,
+        )
         try {
             writeConfig(config)
         } catch (failure: Exception) {
@@ -94,9 +110,11 @@ class DesktopSyncHost(
         }
     }
 
-    fun start() {
-        synchronized(lifecycle) { check(!closed) { "Host de sync já foi encerrado" } }
+    /** Abre a escuta e o anúncio mDNS com um código novo para esta sessão. */
+    fun start() = synchronized(lifecycle) {
+        check(!closed) { "Host de sync já foi encerrado" }
         check(server == null) { "Host de sync já está iniciado" }
+        val sessionCode = SyncWire.normalizeCode(newSessionCode())
         if (System.getProperty("sun.net.httpserver.maxReqTime") == null) {
             System.setProperty("sun.net.httpserver.maxReqTime", "10")
         }
@@ -107,30 +125,59 @@ class DesktopSyncHost(
             2, 4, 30L, TimeUnit.SECONDS, ArrayBlockingQueue(64),
             Executors.defaultThreadFactory(), ThreadPoolExecutor.CallerRunsPolicy(),
         )
-        pool = workers
-        val created = try {
-            HttpServer.create(InetSocketAddress(bindAddress, config.port), 32)
-        } catch (failure: java.net.BindException) {
-            if (port != 0 || config.port <= 0) throw failure
-            HttpServer.create(InetSocketAddress(bindAddress, 0), 32)
-        }
-        created.executor = workers
-        created.createContext(SyncWire.PATH, this::handle)
-        config = config.copy(port = created.address.port)
-        writeConfig(config)
-        created.start()
-        server = created
-        if (advertise) {
-            val runner = Executors.newSingleThreadScheduledExecutor { task ->
-                Thread(task, "esqueceu-mdns").apply { isDaemon = true }
+        var created: HttpServer? = null
+        try {
+            val newServer = try {
+                HttpServer.create(InetSocketAddress(bindAddress, config.port), 32)
+            } catch (failure: java.net.BindException) {
+                if (port != 0 || config.port <= 0) throw failure
+                HttpServer.create(InetSocketAddress(bindAddress, 0), 32)
             }
-            scheduler = runner
-            runner.scheduleWithFixedDelay({ refreshAdvertising() }, 0L, 10L, TimeUnit.SECONDS)
+            created = newServer
+            pool = workers
+            newServer.executor = workers
+            newServer.createContext(SyncWire.PATH, this::handle)
+            val startedConfig = config.copy(code = sessionCode, port = newServer.address.port)
+            config = startedConfig
+            writeConfig(startedConfig)
+            newServer.start()
+            server = newServer
+            if (advertise) {
+                val runner = Executors.newSingleThreadScheduledExecutor { task ->
+                    Thread(task, "esqueceu-mdns").apply { isDaemon = true }
+                }
+                scheduler = runner
+                runner.scheduleWithFixedDelay({ refreshAdvertising() }, 0L, 10L, TimeUnit.SECONDS)
+            }
+        } catch (failure: Throwable) {
+            stopNetworkLocked()
+            config = config.copy(code = "")
+            runCatching { created?.stop(0) }
+            workers.shutdownNow()
+            throw failure
         }
     }
 
-    override fun close() = synchronized(lifecycle) {
-        closed = true
+    /** Encerra apenas a sessão de rede; o repository e o lock continuam ativos para edição offline. */
+    fun stopSession() {
+        synchronized(lifecycle) {
+            if (closed) return
+            stopNetworkLocked()
+            config = config.copy(code = "")
+        }
+    }
+
+    override fun close() {
+        synchronized(lifecycle) {
+            if (closed) return
+            stopNetworkLocked()
+            config = config.copy(code = "")
+            closed = true
+            releaseLock()
+        }
+    }
+
+    private fun stopNetworkLocked() {
         runCatching { scheduler?.shutdownNow() }
         scheduler = null
         instances.values.forEach { (jmdns, info) ->
@@ -142,7 +189,6 @@ class DesktopSyncHost(
         server = null
         runCatching { pool?.shutdownNow() }
         pool = null
-        releaseLock()
     }
 
     private fun acquireLock() {
@@ -172,11 +218,11 @@ class DesktopSyncHost(
 
     private fun readStoredConfig(): DesktopSyncConfig {
         if (Files.notExists(configFile)) {
-            return DesktopSyncConfig("", SyncWire.normalizeCode(SyncWire.newCode()), port)
+            return DesktopSyncConfig("", "", port)
         }
         val stored = readDesktopSyncConfig(directory)
         require(stored.port in 0..65535) { "Porta fora de faixa em host.json" }
-        return DesktopSyncConfig(stored.hostId, SyncWire.normalizeCode(stored.code), stored.port)
+        return DesktopSyncConfig(stored.hostId, "", stored.port)
     }
 
     private fun loadDocument(): SyncDoc {
@@ -195,9 +241,9 @@ class DesktopSyncHost(
     }
 
     private fun writeConfig(value: DesktopSyncConfig) {
+        // O código de pareamento é somente de sessão e nunca é gravado.
         val body = JSONObject()
             .put("hostId", value.hostId)
-            .put("code", value.code)
             .put("port", value.port)
             .toString()
         writeAtomic(configFile, body, "rw-------")
@@ -224,6 +270,8 @@ class DesktopSyncHost(
 
     private fun handle(exchange: HttpExchange) {
         try {
+            val active = config
+            if (active.code.isBlank()) { fail(exchange, 403); return }
             if (exchange.requestURI.path != SyncWire.PATH) { fail(exchange, 404); return }
             if (exchange.requestMethod != "POST") { fail(exchange, 405); return }
             val remote = exchange.remoteAddress.address
@@ -231,7 +279,7 @@ class DesktopSyncHost(
             val body = readBody(exchange)
             if (body == null) { fail(exchange, 413); return }
             val request = try {
-                SyncWire.open(config.code, config.hostId, body, "request")
+                SyncWire.open(active.code, active.hostId, body, "request")
             } catch (failure: Exception) {
                 fail(exchange, 403); return
             }
@@ -243,7 +291,7 @@ class DesktopSyncHost(
                     .put("ok", false)
                     .put("error", "Requisição inválida")
             }
-            respond(exchange, SyncWire.seal(config.code, config.hostId, response, "response"))
+            respond(exchange, SyncWire.seal(active.code, active.hostId, response, "response"))
         } catch (failure: Exception) {
             runCatching { fail(exchange, 500) }
         } finally {
@@ -323,7 +371,7 @@ class DesktopSyncHost(
     }
 
     private fun refreshAdvertising() = synchronized(lifecycle) {
-        if (closed) return@synchronized
+        if (closed || server == null || config.code.isBlank()) return@synchronized
         try {
             val wanted = privateAddresses()
             (instances.keys - wanted).toList().forEach { address ->

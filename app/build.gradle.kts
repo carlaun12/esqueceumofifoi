@@ -20,7 +20,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets {
-        getByName("main").java.srcDir("../shared/src/main/kotlin")
+        getByName("main").apply {
+            java.srcDir("../shared/src/main/kotlin")
+            resources.srcDir("../shared/src/main/resources")
+        }
     }
 }
 

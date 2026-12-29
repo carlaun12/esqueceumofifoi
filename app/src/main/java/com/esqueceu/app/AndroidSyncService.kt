@@ -54,6 +54,8 @@ class AndroidSyncService : Service() {
     private var activeNetwork: Network? = null
     @Volatile
     private var closed = false
+    @Volatile
+    private var runningSession = false
     private var loop: Job? = null
     @Volatile
     private var lastSuccessAt = SystemClock.elapsedRealtime()
@@ -83,10 +85,11 @@ class AndroidSyncService : Service() {
             return
         }
         manager = loaded
-        if (!loaded.status.value.enabled) {
+        if (!loaded.status.value.enabled || loaded.pairingCode.isNullOrBlank()) {
             stopSelf()
             return
         }
+        runningSession = true
         if (!enterForeground(loaded)) {
             stopSelf()
             return
@@ -107,20 +110,29 @@ class AndroidSyncService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_PAUSE) {
+        if (intent?.action == ACTION_STOP) {
             current.disable()
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!current.status.value.enabled) {
+        // Sem intent/action de início manual (inclui recriação por serviço sticky) ou sem
+        // código de sessão válido, a escuta não inicia e a sessão é encerrada.
+        if (intent == null || intent.action != ACTION_START ||
+            !current.status.value.enabled || current.pairingCode.isNullOrBlank()
+        ) {
+            if (intent == null) current.disable()
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         closed = true
+        if (runningSession) {
+            runningSession = false
+            manager?.disable()
+        }
         val heldWakeLock = wakeLock
         wakeLock = null
         try {
@@ -191,11 +203,11 @@ class AndroidSyncService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val pause = PendingIntent.getService(
-            this, 1, Intent(this, AndroidSyncService::class.java).setAction(ACTION_PAUSE),
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, AndroidSyncService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val text = current.status.value.message.ifBlank { "Sincronizando na rede local" }
+        val text = current.status.value.message.ifBlank { "Sessão de sincronização ligada" }
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Esqueceu")
@@ -203,7 +215,7 @@ class AndroidSyncService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Pausar", pause)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Desligar", stop)
             .build()
     }
 
@@ -408,12 +420,13 @@ class AndroidSyncService : Service() {
         if (held.isHeld) held.release()
     }
 
-    private companion object {
-        const val CHANNEL_ID = "esqueceu-sync"
-        const val NOTIFICATION_ID = 41
-        const val ACTION_PAUSE = "com.esqueceu.app.action.PAUSE"
-        const val IDLE_DELAY_MS = 4_000L
-        const val NO_HOST_DELAY_MS = 15_000L
-        const val RECOVERY_DELAY_MS = 30_000L
+    internal companion object {
+        const val ACTION_START = "com.esqueceu.app.action.START"
+        const val ACTION_STOP = "com.esqueceu.app.action.STOP"
+        private const val CHANNEL_ID = "esqueceu-sync"
+        private const val NOTIFICATION_ID = 41
+        private const val IDLE_DELAY_MS = 4_000L
+        private const val NO_HOST_DELAY_MS = 15_000L
+        private const val RECOVERY_DELAY_MS = 30_000L
     }
 }

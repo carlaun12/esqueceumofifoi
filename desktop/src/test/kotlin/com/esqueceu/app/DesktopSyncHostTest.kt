@@ -3,6 +3,9 @@ package com.esqueceu.app
 import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -138,8 +141,36 @@ class DesktopSyncHostTest {
     }
 
     @Test
-    fun rejectsWrongCodeGetAndOversizedWithoutChangingState() {
+    fun internalLoopbackEditEndpointRequiresCurrentSessionAuthentication() {
         val host = newHost("guards")
+        try {
+            host.start()
+            val base = document(host).shoppingData()
+            val next = ShoppingData(base.lists, base.items + item("item-s", base.lists.first().id, "Sal"))
+            assertTrue(edit(host, base, next).optBoolean("ok"))
+
+            val old = host.config.code
+            host.stopSession()
+            host.start()
+            assertNotEquals(old, host.config.code)
+            val stalePeer = SyncPeer(host.config.hostId, "127.0.0.1", host.config.port)
+            assertThrows(Exception::class.java) {
+                SyncWire.request(
+                    stalePeer, old,
+                    JSONObject()
+                        .put("op", "edit")
+                        .put("base", JSONObject(encodeShoppingData(base)))
+                        .put("next", JSONObject(encodeShoppingData(next))),
+                )
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun rejectsWrongCodeGetAndOversizedWithoutChangingState() {
+        val host = newHost("guards-http")
         try {
             host.start()
             val before = document(host)
@@ -162,28 +193,35 @@ class DesktopSyncHostTest {
     }
 
     @Test
-    fun restartPreservesDocumentAndCodeWithoutDuplicating() {
+    fun restartPreservesDocumentWithoutReusingSessionCode() {
         val directory = folder.newFolder("persist").toPath()
-        val code = newHost("persist", directory).let { host ->
-            try {
-                host.start()
-                val base = document(host).shoppingData()
-                assertTrue(edit(host, base, ShoppingData(base.lists + list("lista-p", "Persistente"), base.items)).optBoolean("ok"))
-                val before = document(host)
-                Triple(host.config.code, before.lists.size, host.config.port)
-            } finally {
-                host.close()
-            }
+        val first = newHost("persist", directory)
+        val oldCode: String
+        val expectedLists: Int
+        val expectedPort: Int
+        try {
+            assertFalse("abrir offline não pode iniciar sessão", first.sessionActive)
+            assertEquals("", first.config.code)
+            first.start()
+            oldCode = first.config.code
+            val base = document(first).shoppingData()
+            assertTrue(edit(first, base, ShoppingData(base.lists + list("lista-p", "Persistente"), base.items)).optBoolean("ok"))
+            expectedLists = document(first).lists.size
+            expectedPort = first.config.port
+        } finally {
+            first.close()
         }
-        val (expectedCode, expectedLists, expectedPort) = code
         val restarted = newHost("persist", directory)
         try {
+            assertFalse("reabrir não pode herdar sessão", restarted.sessionActive)
+            assertEquals("", restarted.config.code)
             restarted.start()
-            assertEquals(expectedCode, restarted.config.code)
-            assertEquals(expectedCode, readDesktopSyncConfig(directory).code)
+            assertNotEquals(oldCode, restarted.config.code)
+            assertEquals(restarted.config.hostId, readDesktopSyncConfig(directory).hostId)
+            assertEquals("", readDesktopSyncConfig(directory).code)
+            assertFalse(Files.readString(directory.resolve("host.json")).contains(restarted.config.code))
             assertTrue("porta inicial deve ser efetiva", expectedPort > 0)
             assertEquals(expectedPort, restarted.config.port)
-            assertEquals(expectedPort, readDesktopSyncConfig(directory).port)
             assertEquals(expectedLists, document(restarted).lists.size)
             assertEquals(1, document(restarted).lists.values.count { it.value?.id == "lista-p" })
         } finally {
@@ -192,16 +230,17 @@ class DesktopSyncHostTest {
     }
 
     @Test
-    fun migratesLegacyFileOnceAndLeavesItUntouched() {
+    fun offlineOpenMigratesLegacyFileAndLeavesItUntouched() {
         val directory = folder.newFolder("legacy").toPath()
         val legacy = ShoppingData(listOf(list("lista-leg", "Legado")), listOf(item("item-leg", "lista-leg", "Açúcar")))
         Files.writeString(directory.resolve("shopping.json"), encodeShoppingData(legacy))
         val host = newHost("legacy", directory)
         try {
-            host.start()
-            val doc = document(host)
-            assertEquals(setOf("lista-leg"), doc.lists.keys)
-            assertEquals(setOf("item-leg"), doc.items.keys)
+            assertFalse(host.sessionActive)
+            assertEquals("", host.config.code)
+            assertEquals(setOf("lista-leg"), host.repository.snapshot().lists.keys)
+            assertEquals(setOf("item-leg"), host.repository.snapshot().items.keys)
+            assertTrue(Files.exists(directory.resolve("sync-state.json")))
         } finally {
             host.close()
         }
@@ -209,19 +248,98 @@ class DesktopSyncHostTest {
     }
 
     @Test
-    fun secondHostOnSameDirectoryRefusesLock() {
-        val directory = folder.newFolder("locked").toPath()
-        val first = newHost("locked", directory)
+    fun offlineRepositoryIsSharedWithInProcessHostSession() {
+        val directory = folder.newFolder("offline-shared").toPath()
+        val host = newHost("offline-shared", directory)
         try {
-            first.start()
-            try {
-                newHost("locked", directory).start()
-                fail("Segundo host deveria falhar pelo lock")
-            } catch (expected: IllegalStateException) {
-                assertTrue(expected.message.orEmpty().contains("sync-service.lock"))
+            assertFalse(host.sessionActive)
+            val base = host.repository.state.value
+            val next = ShoppingData(
+                base.lists + list("lista-offline", "Offline"),
+                base.items + item("item-offline", "lista-offline", "Leite"),
+            )
+            assertTrue(host.repository.edit(base, next))
+            val saved = decodeSyncDoc(Files.readString(directory.resolve("sync-state.json"))).shoppingData()
+            assertTrue(saved.items.any { it.id == "item-offline" })
+
+            host.start()
+            assertTrue(document(host).items.containsKey("item-offline"))
+
+            val remote = migrateSync(
+                ShoppingData(listOf(list("lista-rem", "Remoto")), listOf(item("item-rem", "lista-rem", "Café"))),
+                "zz-device-remote",
+            )
+            assertTrue(exchange(host, remote).optBoolean("ok"))
+            assertTrue(host.repository.state.value.items.any { it.id == "item-rem" })
+
+            host.stopSession()
+            val afterStop = host.repository.state.value
+            assertTrue(host.repository.edit(afterStop, afterStop.copy(items = afterStop.items + item("item-off2", afterStop.lists.first().id, "Pão"))))
+            assertTrue(decodeSyncDoc(Files.readString(directory.resolve("sync-state.json"))).items.containsKey("item-off2"))
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun startCreatesFreshCodePerSessionAndStopInvalidatesIt() {
+        val directory = folder.newFolder("sessions").toPath()
+        val host = newHost("sessions", directory)
+        try {
+            assertFalse(host.sessionActive)
+            host.start()
+            assertTrue(host.sessionActive)
+            val first = host.config.code
+            assertEquals(16, SyncWire.normalizeCode(first).length)
+            assertTrue(document(host).deviceId.isNotBlank())
+
+            host.stopSession()
+            assertFalse(host.sessionActive)
+            assertEquals("", host.config.code)
+            val stoppedPeer = SyncPeer(host.config.hostId, "127.0.0.1", host.config.port)
+            assertThrows(Exception::class.java) {
+                SyncWire.request(stoppedPeer, first, JSONObject().put("op", "state"))
             }
+
+            host.start()
+            assertTrue(host.sessionActive)
+            val second = host.config.code
+            assertNotEquals(first, second)
+            val secondPeer = SyncPeer(host.config.hostId, "127.0.0.1", host.config.port)
+            assertThrows(Exception::class.java) {
+                SyncWire.request(secondPeer, first, JSONObject().put("op", "state"))
+            }
+            assertTrue(SyncWire.request(secondPeer, second, JSONObject().put("op", "state")).optBoolean("ok"))
+            val hostJson = Files.readString(directory.resolve("host.json"))
+            assertFalse(hostJson.contains(first))
+            assertFalse(hostJson.contains(second))
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun stopSessionKeepsLockAndOfflineRepositoryUsable() {
+        val directory = folder.newFolder("offline-lock").toPath()
+        val first = newHost("offline-lock", directory)
+        try {
+            assertFalse(first.sessionActive)
+            assertThrows(IllegalStateException::class.java) { newHost("offline-lock", directory) }
+            first.start()
+            first.stopSession()
+            assertFalse(first.sessionActive)
+            assertThrows(IllegalStateException::class.java) { newHost("offline-lock", directory) }
+            val base = first.repository.state.value
+            assertTrue(first.repository.edit(base, ShoppingData(base.lists + list("lista-lock", "Lock"), base.items)))
         } finally {
             first.close()
+        }
+        val second = newHost("offline-lock", directory)
+        try {
+            assertFalse(second.sessionActive)
+            assertTrue(second.repository.state.value.lists.any { it.id == "lista-lock" })
+        } finally {
+            second.close()
         }
     }
 
@@ -247,15 +365,18 @@ class DesktopSyncHostTest {
         Files.writeString(directory.resolve("host.json"), original)
         val retry = newHost("corrupt", directory)
         try {
+            assertFalse(retry.sessionActive)
             retry.start()
-            assertEquals(readDesktopSyncConfig(directory).code, retry.config.code)
+            assertEquals(readDesktopSyncConfig(directory).hostId, retry.config.hostId)
+            assertTrue(retry.config.code.isNotBlank())
+            assertTrue(document(retry).lists.isNotEmpty())
         } finally {
             retry.close()
         }
     }
 
     @Test
-    fun exchangeReturnsValidDocAndRoundTripsAfterRestartWithSameSecret() {
+    fun exchangeReturnsValidDocAndRoundTripsAfterRestartWithFreshSessionCode() {
         val directory = folder.newFolder("exchange").toPath()
         val peerDoc = migrateSync(
             ShoppingData(
@@ -264,29 +385,36 @@ class DesktopSyncHostTest {
             ),
             "zz-device-peer",
         )
-        val secret = newHost("exchange", directory).let { host ->
-            try {
-                host.start()
-                val response = exchange(host, peerDoc)
-                assertTrue("exchange deve responder ok", response.optBoolean("ok"))
-                assertTrue("exchange deve responder com doc", response.has("doc"))
-                val returned = response.getJSONObject("doc")
-                assertTrue("doc retornado deve ter deviceId", returned.optString("deviceId").isNotBlank())
-                assertTrue(
-                    "doc retornado deve conter o item remoto",
-                    decodeSyncDoc(returned.toString()).items.containsKey("item-e"),
-                )
-                host.config.code
-            } finally {
-                host.close()
-            }
+        val firstHost = newHost("exchange", directory)
+        val firstCode: String
+        try {
+            firstHost.start()
+            firstCode = firstHost.config.code
+            val response = exchange(firstHost, peerDoc)
+            assertTrue("exchange deve responder ok", response.optBoolean("ok"))
+            assertTrue("exchange deve responder com doc", response.has("doc"))
+            val returned = response.getJSONObject("doc")
+            assertTrue("doc retornado deve ter deviceId", returned.optString("deviceId").isNotBlank())
+            assertTrue(
+                "doc retornado deve conter o item remoto",
+                decodeSyncDoc(returned.toString()).items.containsKey("item-e"),
+            )
+        } finally {
+            firstHost.close()
         }
         val restarted = newHost("exchange", directory)
         try {
+            assertFalse(restarted.sessionActive)
             restarted.start()
-            assertEquals(secret, restarted.config.code)
-            assertEquals(secret, readDesktopSyncConfig(directory).code)
+            assertNotEquals(firstCode, restarted.config.code)
             assertTrue(document(restarted).items.containsKey("item-e"))
+            val restartedPeer = SyncPeer(restarted.config.hostId, "127.0.0.1", restarted.config.port)
+            assertThrows(Exception::class.java) {
+                SyncWire.request(
+                    restartedPeer, firstCode,
+                    JSONObject().put("op", "exchange").put("doc", JSONObject(encodeSyncDoc(peerDoc))),
+                )
+            }
             assertTrue(exchange(restarted, peerDoc).optBoolean("ok"))
             assertTrue(document(restarted).items.containsKey("item-e"))
         } finally {

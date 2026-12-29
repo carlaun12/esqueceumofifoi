@@ -40,7 +40,10 @@ class ShoppingUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Adicionar item").performClick()
+        compose.onNodeWithText("Minhas listas").assertExists()
+        compose.onNodeWithText("Buscar no mercado").assertExists()
+        compose.onNodeWithText("Pendentes 0").assertExists()
+        compose.onNodeWithText("Adicionar ao mercado").performClick()
         compose.waitForIdle()
 
         compose
@@ -55,5 +58,6 @@ class ShoppingUiTest {
         assertTrue("item salvo deveria existir", saved!!.items.any { it.name == "Arroz" })
 
         compose.onNodeWithText("Arroz").assertExists()
+        compose.onNodeWithText("Pendentes 1").assertExists()
     }
 }

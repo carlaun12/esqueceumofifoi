@@ -1,207 +1,138 @@
 package com.esqueceu.app
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.io.OutputStream
-import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.math.BigDecimal
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.file.Files
 
 /**
- * Auto-início do host local: comando de relançamento, teto de uma tentativa por
- * execução e falha clara sem executável válido. Nenhum teste sobe um host de sync.
+ * Regressão do antigo auto-início: a janela desktop abre e edita offline sem
+ * serviço, rede ou descoberta. Só a ação manual de sincronizar gera um código
+ * novo de sessão; desligar encerra a escuta e preserva o repository local.
  */
 class DesktopHostAutostartTest {
 
     @get:Rule
     val folder = TemporaryFolder()
 
-    private val launcher = "/opt/esqueceu/bin/EsqueceuMoFiFoi"
-    private val javaHome = "/opt/jdk-17"
-    private val classPath = "/opt/esqueceu/lib/app/*"
-    private val mainClass = "com.esqueceu.app.MainKt"
+    private fun host(directory: java.nio.file.Path = folder.newFolder().toPath()) =
+        DesktopSyncHost(directory, advertise = false)
 
-    /** Process sem comportamento: só conta spawns sem criar processo real. */
-    private class FakeProcess : Process() {
-        private val empty: InputStream = ByteArrayInputStream(ByteArray(0))
-        override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
-        override fun getInputStream(): InputStream = empty
-        override fun getErrorStream(): InputStream = empty
-        override fun waitFor(): Int = 0
-        override fun exitValue(): Int = 0
-        override fun destroy() = Unit
-    }
+    private fun list(id: String, name: String) = ShoppingList(id, name)
 
-    private fun existsOnly(vararg paths: String): (String) -> Boolean {
-        val allowed = paths.toSet()
-        return { path -> path in allowed }
-    }
-
-    private fun autostart(probe: () -> Boolean, spawn: (List<String>) -> Process, exists: (String) -> Boolean) =
-        DesktopHostAutostart(
-            directory = folder.root.toPath(),
-            probe = probe,
-            spawn = spawn,
-            launcher = launcher,
-            javaHome = javaHome,
-            classPath = classPath,
-            osName = "Linux",
-            exists = exists,
-        )
+    private fun item(id: String, listId: String, name: String) = ShoppingItem(
+        id = id, listId = listId, name = name, quantity = BigDecimal.ONE,
+        unit = "un", priceCents = null, note = "", link = "", purchased = false,
+    )
 
     @Test
-    fun launcherJpackageViraComandoSemClasspath() {
-        assertEquals(listOf(launcher, SYNC_SERVICE_FLAG), syncServiceCommand(launcher, javaHome, classPath, "Linux"))
-    }
-
-    @Test
-    fun launcherJavaConhecidoCaiNoJavaDaJvm() {
-        val command = syncServiceCommand("/opt/jdk-17/bin/java", javaHome, classPath, "Linux")
-        assertEquals(listOf("$javaHome/bin/java", "-cp", classPath, mainClass, SYNC_SERVICE_FLAG), command)
-    }
-
-    @Test
-    fun windowsUsaJavaExeComClasspath() {
-        val command = syncServiceCommand(null, "C:\\Program Files\\Java\\jdk-17", classPath, "Windows 11")
-        assertEquals(
-            listOf("C:\\Program Files\\Java\\jdk-17\\bin\\java.exe", "-cp", classPath, mainClass, SYNC_SERVICE_FLAG),
-            command,
-        )
-    }
-
-    @Test
-    fun linuxUsaJavaSemExtencao() {
-        val command = syncServiceCommand(null, "/usr/lib/jvm/java-17-openjdk", classPath, "Linux")
-        assertEquals(
-            listOf("/usr/lib/jvm/java-17-openjdk/bin/java", "-cp", classPath, mainClass, SYNC_SERVICE_FLAG),
-            command,
-        )
-    }
-
-    @Test
-    fun semNenhumCandidatoComandoVazio() {
-        assertEquals(emptyList<String>(), syncServiceCommand("", "", "", "Linux"))
-        assertEquals(emptyList<String>(), syncServiceCommand(null, " ", " ", "Linux"))
-    }
-
-    @Test
-    fun relaunchPrefereLauncherValidoEUsaJavaQuandoLauncherSome() {
-        val launcherCommand = syncServiceRelaunchCommand(
-            launcher, javaHome, classPath, "Linux", exists = existsOnly(launcher),
-        )
-        assertEquals(listOf(launcher, SYNC_SERVICE_FLAG), launcherCommand)
-
-        val javaCommand = syncServiceRelaunchCommand(
-            launcher, javaHome, classPath, "Linux", exists = existsOnly("$javaHome/bin/java"),
-        )
-        assertEquals(listOf("$javaHome/bin/java", "-cp", classPath, mainClass, SYNC_SERVICE_FLAG), javaCommand)
-    }
-
-    @Test
-    fun hostRespondenteNaoSpawnaNada() {
-        val spawned = AtomicInteger(0)
-        val result = autostart(probe = { true }, spawn = { spawned.incrementAndGet(); FakeProcess() }, exists = existsOnly(launcher))
-            .startIfAbsent()
-
-        assertEquals(HostStart.Ignored, result)
-        assertEquals(0, spawned.get())
-    }
-
-    @Test
-    fun spawnUnicoPorExecucaoMesmoSemResposta() {
-        val spawned = AtomicInteger(0)
-        val autostart = autostart(probe = { false }, spawn = { spawned.incrementAndGet(); FakeProcess() }, exists = existsOnly(launcher))
-
-        assertEquals(HostStart.Started, autostart.startIfAbsent())
-        // Polls seguintes: nenhum spawn novo, mesmo com o host ainda fora do ar.
-        assertEquals(HostStart.Ignored, autostart.startIfAbsent())
-        assertEquals(HostStart.Ignored, autostart.startIfAbsent())
-        assertEquals(1, spawned.get())
-    }
-
-    @Test
-    fun semNenhumExecutavelValidoFalhaExplicando() {
-        val spawned = AtomicInteger(0)
-        val result = autostart(probe = { false }, spawn = { spawned.incrementAndGet(); FakeProcess() }, exists = existsOnly())
-            .startIfAbsent() as HostStart.Failed
-
-        assertTrue(result.message.contains("serviço local"))
-        assertTrue(result.message.contains(launcher))
-        assertTrue(result.message.contains("$javaHome/bin/java"))
-        assertEquals(0, spawned.get())
-    }
-
-    @Test
-    fun probeLancadoViraFalhaSemSpawn() {
-        val spawned = AtomicInteger(0)
-        val result = autostart(
-            probe = { throw IllegalStateException("host.json ausente") },
-            spawn = { spawned.incrementAndGet(); FakeProcess() },
-            exists = existsOnly(launcher),
-        ).startIfAbsent() as HostStart.Failed
-
-        assertTrue(result.message.contains("host.json ausente"))
-        assertEquals(0, spawned.get())
-    }
-
-    @Test
-    fun spawnDestacadoSobreviveEGravaLogEmAppend() {
-        assumeTrue("Shell não existe no Windows", !System.getProperty("os.name").contains("Windows", ignoreCase = true))
-        val directory = folder.newFolder("dados").toPath()
-        val log = directory.resolve(SERVICE_LOG_FILE).toFile()
-
-        val first = spawnDetachedService(listOf("/bin/sh", "-c", "echo primeiro"), directory)
-        val second = spawnDetachedService(listOf("/bin/sh", "-c", "echo segundo"), directory)
+    fun abrirOfflineCriaRepositorySemEscutaNemArtefatosDeServico() {
+        val directory = folder.newFolder("offline").toPath()
+        val host = host(directory)
         try {
-            assertEquals(0, first.waitFor())
-            assertEquals(0, second.waitFor())
-            val text = log.readText()
-            assertTrue(text.contains("primeiro"))
-            assertTrue(text.contains("segundo"))
-            assertTrue("log deve ser acrescentado, não substituído", text.contains("Iniciando o serviço local"))
-            assertTrue("entrada do serviço deve existir e ser vazia", Files.size(directory.resolve(SERVICE_INPUT_FILE)) == 0L)
+            assertFalse("abrir a janela não pode iniciar sessão de rede", host.sessionActive)
+            assertEquals("", host.config.code)
+            val base = host.repository.state.value
+            val next = ShoppingData(
+                base.lists + list("lista-off", "Offline"),
+                base.items + item("item-off", "lista-off", "Arroz"),
+            )
+            assertTrue(host.repository.edit(base, next))
+            assertTrue(Files.exists(directory.resolve("sync-state.json")))
+            assertTrue(decodeSyncDoc(Files.readString(directory.resolve("sync-state.json")))
+                .items.containsKey("item-off"))
+            assertFalse("não deve haver log de processo de serviço", Files.exists(directory.resolve("sync-service.log")))
+            assertFalse("não deve haver stdin de serviço", Files.exists(directory.resolve("sync-service.stdin")))
+            assertFalse("código de sessão não deve ser persistido",
+                Files.readString(directory.resolve("host.json")).contains("code"))
         } finally {
-            first.destroyForcibly()
-            second.destroyForcibly()
+            host.close()
         }
     }
 
     @Test
-    fun spawnDestacadoNaoBloqueia() {
-        assumeTrue("Shell não existe no Windows", !System.getProperty("os.name").contains("Windows", ignoreCase = true))
-        val directory = folder.newFolder("detached").toPath()
-
-        val process = spawnDetachedService(listOf("/bin/sh", "-c", "sleep 1"), directory)
+    fun sincronizarSoGeraCodigoAposAcaoManualESegueRenovando() {
+        val directory = folder.newFolder("manual").toPath()
+        val host = host(directory)
         try {
-            assertTrue("spawn não pode esperar o processo", process.isAlive)
+            assertEquals("", host.config.code)
+            host.start()
+            assertTrue(host.sessionActive)
+            val first = host.config.code
+            assertEquals(16, SyncWire.normalizeCode(first).length)
+            assertTrue(first.all { it in "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" })
+            assertFalse(Files.readString(directory.resolve("host.json")).contains(first))
+
+            host.stopSession()
+            assertFalse(host.sessionActive)
+            assertEquals("", host.config.code)
+
+            host.start()
+            assertTrue(host.sessionActive)
+            val second = host.config.code
+            assertNotEquals("cada sessão manual deve gerar outro código", first, second)
+            assertTrue(second.all { it in "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" })
+
+            host.stopSession()
+            assertFalse(host.sessionActive)
+            assertEquals("", host.config.code)
         } finally {
-            process.destroyForcibly()
+            host.close()
         }
     }
 
     @Test
-    fun mensagensDaUiDuranteAutoInicio() {
-        assertEquals(HostStartup.IDLE, startupState(started = false, deadline = 0L, now = 5_000L))
-        assertEquals(HostStartup.STARTING, startupState(started = true, deadline = 10_000L, now = 5_000L))
-        assertEquals(HostStartup.FAILED, startupState(started = true, deadline = 10_000L, now = 10_000L))
+    fun desligarFechaAEscutaEMantemEdicaoOfflineSemAutoInicio() {
+        val directory = folder.newFolder("stop").toPath()
+        val host = host(directory)
+        try {
+            host.start()
+            val port = host.config.port
+            host.stopSession()
+            assertFalse(host.sessionActive)
+            assertThrows(Exception::class.java) {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", port), 500)
+                }
+            }
+            val base = host.repository.state.value
+            assertTrue(host.repository.edit(base, ShoppingData(
+                base.lists + list("lista-stop", "Depois"),
+                base.items + item("item-stop", "lista-stop", "Feijão"),
+            )))
+            assertFalse("editar offline não pode religar a escuta", host.sessionActive)
+            assertEquals("", host.config.code)
+        } finally {
+            host.close()
+        }
+    }
 
-        assertEquals("Iniciando o serviço local...", unavailableMessage(HostStartup.STARTING))
-        assertEquals("Serviço local indisponível", unavailableMessage(HostStartup.IDLE))
-        assertEquals("Serviço local indisponível", unavailableMessage(HostStartup.FAILED))
-
-        assertEquals("Iniciando o serviço local...", setupMessage(null, null, "Iniciando o serviço local..."))
-        assertEquals(
-            "Não foi possível iniciar o serviço local: launcher ausente",
-            setupMessage(null, "Não foi possível iniciar o serviço local: launcher ausente", "Serviço local indisponível"),
-        )
-        assertEquals("Falha ao ativar a sincronização", setupMessage("Falha ao ativar a sincronização", null, "Conectando ao serviço local..."))
-        assertFalse(startupState(started = false, deadline = 0L, now = 5_000L) == HostStartup.STARTING)
+    @Test
+    fun desligarMantemLockDoHostPreservado() {
+        val directory = folder.newFolder("lock").toPath()
+        val first = host(directory)
+        try {
+            first.start()
+            first.stopSession()
+            assertFalse(first.sessionActive)
+            assertThrows(IllegalStateException::class.java) { host(directory) }
+        } finally {
+            first.close()
+        }
+        val second = host(directory)
+        try {
+            assertFalse(second.sessionActive)
+            assertEquals("", second.config.code)
+        } finally {
+            second.close()
+        }
     }
 }
